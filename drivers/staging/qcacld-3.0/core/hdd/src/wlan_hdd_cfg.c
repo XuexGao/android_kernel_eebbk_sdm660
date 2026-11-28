@@ -6893,7 +6893,12 @@ static void hdd_cfg_print_action_oui(hdd_context_t *hdd_ctx)
 
 }
 #else
-#define hdd_cfg_print_action_oui(hdd_ctx) (0)
+/* 没有 WLAN_DEBUG 时的空实现。
+ * 原来是 `(hdd_ctx) (0)`：调用点 hdd_cfg_print_action_oui(pHddCtx); 展开成
+ * 一条值被丢掉的 `(0);`，gcc 认为 "statement with no effect"，而 qcacld 的
+ * Kbuild 里是无条件 -Werror，直接把这个告警升级成编译错误。
+ * 改成 do {} while (0)，调用处仍带分号、语义为空，且不会产生无效果语句。 */
+#define hdd_cfg_print_action_oui(hdd_ctx) do { } while (0)
 #endif
 
 /**
