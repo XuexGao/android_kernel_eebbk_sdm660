@@ -94,7 +94,25 @@ Kconfig 默认就是 n，但这里在 fragment 里显式写出，并在 CI 里�
 
 `trie_delete_elem()` 在 4.9 上游就是 TODO（直接返回 `-ENOSYS`），原样保留。
 
-### 6. `BPF_MAP_TYPE_LRU_HASH` / `LRU_PERCPU_HASH`
+### 6. `BPF_MAP_TYPE_QUEUE` / `STACK`
+
+这两种 map 没有 key，存取语义是 push/pop/peek，所以**必须连带改四处**才能
+接上，单纯加一个 .c 文件会编译过但用不起来：
+
+1. `bpf_map_ops` 补 `map_push_elem`/`map_pop_elem`/`map_peek_elem`
+2. 新增三个 helper 与 `sk_filter_func_proto()` 分派
+3. syscall 补 `map_push_elem()`/`map_pop_elem()`，并补
+   `BPF_MAP_LOOKUP_AND_DELETE_ELEM`(=21) 命令枚举与
+   `BPF_MAP_LOOKUP_AND_DELETE_ELEM_LAST_FIELD`
+4. `queue_stack_maps.c` 按 4.4 接口移植（无 `map_alloc_check`、
+   无 `bpf_map_init_from_attr`、无 `BPF_F_NUMA_NODE`）
+
+一个需要记录的取舍：4.9 的 pop/peek 用
+`ARG_PTR_TO_UNINIT_MAP_VALUE`，4.4 没有这个 arg 类型，退回
+`ARG_PTR_TO_MAP_VALUE`。这比上游略严（要求调用方先初始化目标区），
+但方向安全，不新造 4.4 里不存在的 arg 语义。
+
+### 7. `BPF_MAP_TYPE_LRU_HASH` / `LRU_PERCPU_HASH`
 
 底层 `bpf_lru_list.c`（LRU 淘汰逻辑，依赖只有 `list.h`/`spinlock.h`/`percpu.h`）
 原样编译通过；`hashtab.c` 侧接上了两种 LRU map 类型。
@@ -130,14 +148,6 @@ union 位置放 `bpf_lru_node`，两者冲突。
 `offsetof(htab) == offsetof(fnode.next)` 也成立。
 
 ## 还差的（按难度递增）
-
-### 可以直接做，但需要连带改 UAPI 和 syscall 分发
-
-- **`BPF_MAP_TYPE_QUEUE` / `STACK`**
-  已试过移植 `queue_stack_maps.c`：`bpf_map_ops` 在 4.4 没有
-  `map_push_elem`/`map_pop_elem`/`map_peek_elem`，syscall 也没有
-  `BPF_MAP_*_ELEM` 的 push/pop 命令，**必须同时扩 UAPI 枚举 + syscall
-  分发 + verifier 的 helper 表**，单独加一个 .c 文件是接不上的，所以先撤了。
 
 ### 需要先搬 BTF
 
