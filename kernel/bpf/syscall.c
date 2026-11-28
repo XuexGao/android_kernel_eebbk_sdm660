@@ -240,7 +240,11 @@ int bpf_get_file_flag(int flags)
 		   offsetof(union bpf_attr, CMD##_LAST_FIELD) - \
 		   sizeof(attr->CMD##_LAST_FIELD)) != NULL
 
-#define BPF_MAP_CREATE_LAST_FIELD map_flags
+/* 末字段是 inner_map_fd 而不是 map_flags：CHECK_ATTR 会把「末字段之后」
+ * 的字节当作必须为零的保留区，若还停在 map_flags 上，合法的
+ * inner_map_fd（map-in-map 用）会被判成非法。
+ */
+#define BPF_MAP_CREATE_LAST_FIELD inner_map_fd
 /* called via syscall */
 static int map_create(union bpf_attr *attr)
 {
@@ -402,6 +406,18 @@ static int map_lookup_elem(union bpf_attr *attr)
 		err = bpf_percpu_array_copy(map, key, value);
 	} else if (map->map_type == BPF_MAP_TYPE_STACK_TRACE) {
 		err = bpf_stackmap_copy(map, key, value);
+	} else if (map->map_type == BPF_MAP_TYPE_ARRAY_OF_MAPS) {
+		/* ARRAY_OF_MAPS 的 value 是内层 map 的指针（内核地址）。
+		 * 4.9 通过 bpf_map_fd_sys_lookup_elem() 把它换成 map->id
+		 * 再返回给用户态；而 4.4 整棵树没有 map ID 基础设施
+		 * （没有 map_idr / BPF_MAP_GET_FD_BY_ID / bpf_map.id 字段）。
+		 * 若落到下面通用的 else 分支，会把内核指针直接
+		 * copy_to_user 出去 —— 那是信息泄露 + 地址随机化绕过。
+		 * 所以这里明确拒绝，用户态无法通过 syscall 反查内层 map；
+		 * BPF 程序内的 lookup 不受影响（走 verifier 的
+		 * inner_map_meta 路径）。
+		 */
+		err = -EOPNOTSUPP;
 	} else {
 		rcu_read_lock();
 		ptr = map->ops->map_lookup_elem(map, key);
@@ -506,7 +522,8 @@ static int map_update_elem(union bpf_attr *attr)
 		err = bpf_percpu_array_update(map, key, value, attr->flags);
 	} else if (map->map_type == BPF_MAP_TYPE_PERF_EVENT_ARRAY ||
 		   map->map_type == BPF_MAP_TYPE_PROG_ARRAY ||
-		   map->map_type == BPF_MAP_TYPE_CGROUP_ARRAY) {
+		   map->map_type == BPF_MAP_TYPE_CGROUP_ARRAY ||
+		   map->map_type == BPF_MAP_TYPE_ARRAY_OF_MAPS) {
 		rcu_read_lock();
 		err = bpf_fd_array_map_update_elem(map, f.file, key, value,
 						   attr->flags);

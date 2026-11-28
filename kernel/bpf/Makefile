@@ -11,6 +11,8 @@ obj-$(CONFIG_BPF_SYSCALL) += bpf_lru_list.o
 obj-$(CONFIG_BPF_SYSCALL) += lpm_trie.o
 # queue_stack_maps: BPF_MAP_TYPE_QUEUE / STACK，从 4.9 移植。
 obj-$(CONFIG_BPF_SYSCALL) += queue_stack_maps.o
+# map_in_map: map-in-map（ARRAY_OF_MAPS）的内层 map 元信息管理。
+obj-$(CONFIG_BPF_SYSCALL) += map_in_map.o
 ifeq ($(CONFIG_PERF_EVENTS),y)
 obj-$(CONFIG_BPF_SYSCALL) += stackmap.o
 endif

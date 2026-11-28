@@ -46,6 +46,10 @@ struct bpf_map {
 	 * are also accessed in fast-path (e.g. ops, max_entries).
 	 */
 	const struct bpf_map_ops *ops ____cacheline_aligned;
+	/* map-in-map（ARRAY_OF_MAPS/HASH_OF_MAPS）里内层 map 的元信息影子。
+	 * 非 map-in-map 类型恒为 NULL。4.9 起才有这个字段。
+	 */
+	struct bpf_map *inner_map_meta;
 	enum bpf_map_type map_type;
 	u32 key_size;
 	u32 value_size;

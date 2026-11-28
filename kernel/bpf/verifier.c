@@ -2286,6 +2286,19 @@ static void mark_map_reg(struct bpf_reg_state *regs, u32 regno, u32 id,
 		 * to take effect.
 		 */
 		reg->id = 0;
+
+		/* map-in-map：如果外层 map 有 inner_map_meta（即
+		 * ARRAY_OF_MAPS 一类），那 lookup 出来的不是普通 value，
+		 * 而是一个「指向内层 map 的指针」。把它标成
+		 * CONST_PTR_TO_MAP 并挂上内层 map 的元信息，
+		 * 之后对该寄存器做 map 操作时 verifier 才能正确解析。
+		 */
+		if (type == PTR_TO_MAP_VALUE &&
+		    reg->map_ptr->inner_map_meta) {
+			reg->type = CONST_PTR_TO_MAP;
+			reg->map_ptr = reg->map_ptr->inner_map_meta;
+		}
+
 		if (type == UNKNOWN_VALUE)
 			__mark_reg_unknown_value(regs, regno);
 	}

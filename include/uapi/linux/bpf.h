@@ -103,6 +103,7 @@ enum bpf_map_type {
 	BPF_MAP_TYPE_LPM_TRIE,
 	BPF_MAP_TYPE_QUEUE,
 	BPF_MAP_TYPE_STACK,
+	BPF_MAP_TYPE_ARRAY_OF_MAPS,
 };
 
 struct bpf_lpm_trie_key {
@@ -198,6 +199,8 @@ union bpf_attr {
 		__u32	value_size;	/* size of value in bytes */
 		__u32	max_entries;	/* max number of entries in a map */
 		__u32	map_flags;	/* prealloc or not */
+		/* map-in-map：指向内层 map 的 fd；其它类型不使用 */
+		__u32	inner_map_fd;
 	};
 
 	struct { /* anonymous struct used by BPF_MAP_*_ELEM commands */
