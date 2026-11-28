@@ -94,20 +94,44 @@ Kconfig 默认就是 n，但这里在 fragment 里显式写出，并在 CI 里�
 
 `trie_delete_elem()` 在 4.9 上游就是 TODO（直接返回 `-ENOSYS`），原样保留。
 
-### 6. `bpf_lru_list.c`
+### 6. `BPF_MAP_TYPE_LRU_HASH` / `LRU_PERCPU_HASH`
 
-LRU 哈希表的通用淘汰逻辑，依赖只有 `list.h` / `spinlock.h` / `percpu.h`，
-**原样编译通过**，已接入构建。但目前还没有 LRU_HASH/LRU_PERCPU_HASH
-的 map 类型消费它，所以实际不会被链接进 vmlinux —— 这是为下一步准备的地基。
+底层 `bpf_lru_list.c`（LRU 淘汰逻辑，依赖只有 `list.h`/`spinlock.h`/`percpu.h`）
+原样编译通过；`hashtab.c` 侧接上了两种 LRU map 类型。
+
+这一项不像 LPM trie 那样「加个文件就行」，它改动了 4.4 hashtab 的元素生命周期：
+
+4.4 的 `struct htab_elem` 里有个 `enum extra_elem_state state`，用途是
+「更新已存在元素但表满时，借用本 CPU 的备用整元素」。而 LRU 需要在这个
+union 位置放 `bpf_lru_node`，两者冲突。
+
+4.9 的解法是去掉 state：`extra_elems` 从「每 CPU 一个整元素」改成
+「每 CPU 一个指针」，初始化时从 freelist 预借 `num_possible_cpus()` 个元素
+（`prealloc_init` 里多分配的那部分）；更新时新旧元素互换
+（`*pl_new = old_elem`），旧元素 RCU 回收后自然回池。这样 union 位置
+就腾给了 `lru_node`。
+
+连带必须处理的点：
+
+- **syscall 的 per-cpu 分派要认 LRU**。原来只判断
+  `map_type == BPF_MAP_TYPE_PERCPU_HASH`，LRU 版本会被当成普通 map，
+  把 per-cpu 区当连续内存读写 —— 这是读出错误数据，不是性能问题。
+  `bpf_percpu_hash_update()` 内部同样要按 `htab_is_lru()` 分派。
+- **LRU 必须 prealloc**（淘汰只能在已分配元素里挑），创建时强制校验。
+- **LRU 的分配要在拿 bucket 锁之前**，因为 `bpf_lru_pop_free()` 可能触发
+  淘汰，淘汰回调 `htab_lru_map_delete_node()` 要拿同一个 bucket 锁，
+  顺序反了会死锁。
+- UAPI 补 `BPF_F_NO_COMMON_LRU (1U << 1)`，放在 uapi 而非 .c 里临时定义，
+  因为它是用户可见的 map_flags 位。
+
+结构体偏移核对过：`offsetof(hash) - offsetof(lru_node)` 等于
+`sizeof(struct bpf_lru_node)` = 24，正是传给 `bpf_lru_init()` 的
+`hash_offset`；`BUILD_BUG_ON` 要求的
+`offsetof(htab) == offsetof(fnode.next)` 也成立。
 
 ## 还差的（按难度递增）
 
 ### 可以直接做，但需要连带改 UAPI 和 syscall 分发
-
-- **`BPF_MAP_TYPE_LRU_HASH` / `LRU_PERCPU_HASH`**
-  底层 `bpf_lru_list.c` 已就位。需要把参考树 4.9 的 `hashtab.c` 的 LRU
-  分支搬过来，难点是 4.9 的 hashtab 引入了 `htab_elem` 的
-  `struct bpf_htab_elem` 布局变化和 `bpf_map_inc_not_zero()`。
 
 - **`BPF_MAP_TYPE_QUEUE` / `STACK`**
   已试过移植 `queue_stack_maps.c`：`bpf_map_ops` 在 4.4 没有
