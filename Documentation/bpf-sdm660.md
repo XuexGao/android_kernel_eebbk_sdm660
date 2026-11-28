@@ -147,6 +147,20 @@ union 位置放 `bpf_lru_node`，两者冲突。
 `hash_offset`；`BUILD_BUG_ON` 要求的
 `offsetof(htab) == offsetof(fnode.next)` 也成立。
 
+**这次重构踩到并修掉的一个真实缺陷**（值得记住，因为它影响所有
+prealloc 的普通 hash map，不只 LRU）：
+
+4.4 的 `htab_elem` 靠 `extra_elem_state state` 区分「这是本 CPU 的备用元素，
+别推回 freelist」。去掉 state 换成 `bpf_lru_node` 之后，这个保护没了，
+但更新路径没跟着改：`htab_map_update_elem()` 里仍然对 `l_old` 无条件调用
+`free_htab_elem()`。而 `alloc_htab_elem()` 在 prealloc + 替换旧元素时
+已经把 `l_old` 换进了备用槽 —— 同一元素同时被备用槽和 freelist 持有，
+之后可能被分配给两个不同的 key，造成内存踩踏。
+
+修法与 4.9 一致：只对非 prealloc 才真正释放。这个坑说明「为腾 union 位置
+而删除状态字段」这类重构，必须同步检查**所有**依赖该字段的调用点，
+不能只改结构体定义。
+
 ### 8. `BPF_MAP_TYPE_ARRAY_OF_MAPS`（map-in-map）
 
 value 是「另一个 map 的 fd」，用于批量切换内层 map。跨四个层面：
