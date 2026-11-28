@@ -345,6 +345,8 @@ int __weak bpf_stackmap_copy(struct bpf_map *map, void *key, void *value)
 
 /* last field in 'union bpf_attr' used by this command */
 #define BPF_MAP_LOOKUP_ELEM_LAST_FIELD value
+/* pop 用的结构体与 lookup 相同（只要 key/value 两个字段） */
+#define BPF_MAP_LOOKUP_AND_DELETE_ELEM_LAST_FIELD value
 
 static int map_lookup_elem(union bpf_attr *attr)
 {
@@ -429,6 +431,8 @@ err_put:
 
 #define BPF_MAP_UPDATE_ELEM_LAST_FIELD flags
 
+static int map_push_elem(union bpf_attr *attr);
+
 static int map_update_elem(union bpf_attr *attr)
 {
 	void __user *ukey = u64_to_ptr(attr->key);
@@ -443,10 +447,23 @@ static int map_update_elem(union bpf_attr *attr)
 	if (CHECK_ATTR(BPF_MAP_UPDATE_ELEM))
 		return -EINVAL;
 
+	/* queue/stack map 没有 key 概念，更新语义就是 push。
+	 * 这里必须先按类型分流 —— 通用路径会去读 attr->key，
+	 * 对这两种类型是无意义的（key_size == 0）。
+	 */
 	f = fdget(ufd);
 	map = __bpf_map_get(f);
 	if (IS_ERR(map))
 		return PTR_ERR(map);
+
+	if (map->map_type == BPF_MAP_TYPE_QUEUE ||
+	    map->map_type == BPF_MAP_TYPE_STACK) {
+		/* 没有 key，整条通用流程都不适用（key_size 为 0）。
+		 * 交给 push 处理器，它自己重新取 fd。
+		 */
+		fdput(f);
+		return map_push_elem(attr);
+	}
 
 	if (!(f.file->f_mode & FMODE_CAN_WRITE)) {
 		err = -EPERM;
@@ -512,6 +529,105 @@ err_put:
 }
 
 #define BPF_MAP_DELETE_ELEM_LAST_FIELD key
+
+/* queue/stack map 的 push：value 由用户态提供，不需要 key。
+ * 对应 BPF_MAP_UPDATE_ELEM 的新直接用 BPF_EXIST 语义。
+ */
+static int map_push_elem(union bpf_attr *attr)
+{
+	void __user *uvalue = u64_to_ptr(attr->value);
+	int ufd = attr->map_fd;
+	struct bpf_map *map;
+	void *value;
+	struct fd f;
+	int err;
+
+	if (CHECK_ATTR(BPF_MAP_UPDATE_ELEM))
+		return -EINVAL;
+
+	f = fdget(ufd);
+	map = __bpf_map_get(f);
+	if (IS_ERR(map))
+		return PTR_ERR(map);
+
+	if (!(f.file->f_mode & FMODE_CAN_WRITE)) {
+		err = -EPERM;
+		goto err_put;
+	}
+
+	err = -ENOMEM;
+	value = kmalloc(map->value_size, GFP_USER | __GFP_NOWARN);
+	if (!value)
+		goto err_put;
+
+	if (copy_from_user(value, uvalue, map->value_size) != 0) {
+		err = -EFAULT;
+		goto free_value;
+	}
+
+	/* push 走 map_update_elem（带 BPF_EXIST 时允许覆盖最老的元素） */
+	rcu_read_lock();
+	err = map->ops->map_push_elem(map, value, attr->flags);
+	rcu_read_unlock();
+
+free_value:
+	kfree(value);
+err_put:
+	fdput(f);
+	return err;
+}
+
+/* pop/peek：把元素取到用户态缓冲区。
+ * is_delete=true 表示 pop（取出并移除），false 表示 peek（只看不取）。
+ */
+static int map_pop_elem(union bpf_attr *attr, bool is_delete)
+{
+	void __user *uvalue = u64_to_ptr(attr->value);
+	int ufd = attr->map_fd;
+	struct bpf_map *map;
+	void *value;
+	struct fd f;
+	int err;
+
+	/* CHECK_ATTR 用 ## 拼接 CMD##_LAST_FIELD，参数必须是字面量，
+	 * 不能是运行时三目表达式。pop/peek 共用 key/value 两个字段，
+	 * 两者结构一致，统一按 LOOKUP_AND_DELETE_ELEM 校验即可。
+	 */
+	if (CHECK_ATTR(BPF_MAP_LOOKUP_AND_DELETE_ELEM))
+		return -EINVAL;
+
+	f = fdget(ufd);
+	map = __bpf_map_get(f);
+	if (IS_ERR(map))
+		return PTR_ERR(map);
+
+	if (!(f.file->f_mode & FMODE_CAN_READ)) {
+		err = -EPERM;
+		goto err_put;
+	}
+
+	err = -ENOMEM;
+	value = kmalloc(map->value_size, GFP_USER | __GFP_NOWARN);
+	if (!value)
+		goto err_put;
+
+	rcu_read_lock();
+	if (is_delete)
+		err = map->ops->map_pop_elem(map, value);
+	else
+		err = map->ops->map_peek_elem(map, value);
+	rcu_read_unlock();
+
+	if (!err) {
+		if (copy_to_user(uvalue, value, map->value_size) != 0)
+			err = -EFAULT;
+	}
+
+	kfree(value);
+err_put:
+	fdput(f);
+	return err;
+}
 
 static int map_delete_elem(union bpf_attr *attr)
 {
@@ -1087,6 +1203,15 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 		break;
 	case BPF_MAP_GET_NEXT_KEY:
 		err = map_get_next_key(&attr);
+		break;
+	case BPF_MAP_LOOKUP_AND_DELETE_ELEM:
+		/* queue/stack map 的 pop；对其它类型当前不额外支持，
+		 * 交给各自 ops 的返回值决定（会返回 -EINVAL）。
+		 */
+		err = map_pop_elem(&attr, true);
+		break;
+	case BPF_MAP_FREEZE:
+		err = -EINVAL;
 		break;
 	case BPF_PROG_LOAD:
 		err = bpf_prog_load(&attr);

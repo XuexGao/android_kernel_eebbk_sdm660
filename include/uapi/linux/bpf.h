@@ -80,6 +80,12 @@ enum bpf_cmd {
 	BPF_OBJ_GET,
 	BPF_PROG_ATTACH,
 	BPF_PROG_DETACH,
+	/* queue/stack map 的存取命令。值 21/22 与上游一致
+	 * （中间那些 PROG_TEST_RUN / *_GET_NEXT_ID / BTF 等 4.4 都还没有，
+	 * 显式赋值避免以后补前面几项时把这里挤歪）。
+	 */
+	BPF_MAP_LOOKUP_AND_DELETE_ELEM = 21,
+	BPF_MAP_FREEZE = 22,
 };
 
 enum bpf_map_type {
@@ -95,6 +101,8 @@ enum bpf_map_type {
 	BPF_MAP_TYPE_LRU_HASH,
 	BPF_MAP_TYPE_LRU_PERCPU_HASH,
 	BPF_MAP_TYPE_LPM_TRIE,
+	BPF_MAP_TYPE_QUEUE,
+	BPF_MAP_TYPE_STACK,
 };
 
 struct bpf_lpm_trie_key {
@@ -570,6 +578,35 @@ enum bpf_func_id {
 	 *     inside sk_buff is NULL
 	 */
 	BPF_FUNC_get_socket_uid,
+
+	/**
+	 * int bpf_map_push_elem(struct bpf_map *map, const void *value, u64 flags)
+	 *     Push an element @value in a queue or stack. Returns an error if the
+	 *     stack/queue is full.
+	 *     @map: pointer to map
+	 *     @value: pointer to the value to be pushed
+	 *     @flags: BPF_EXIST forces the map to make room
+	 *     Return: 0 on success, negative error code otherwise
+	 */
+	BPF_FUNC_map_push_elem,
+
+	/**
+	 * int bpf_map_pop_elem(struct bpf_map *map, void *value)
+	 *     Pop an element from a queue or stack.
+	 *     @map: pointer to map
+	 *     @value: pointer to the buffer receiving the value
+	 *     Return: 0 on success, negative error code otherwise
+	 */
+	BPF_FUNC_map_pop_elem,
+
+	/**
+	 * int bpf_map_peek_elem(struct bpf_map *map, void *value)
+	 *     Peek an element from a queue or stack (not removed).
+	 *     @map: pointer to map
+	 *     @value: pointer to the buffer receiving the value
+	 *     Return: 0 on success, negative error code otherwise
+	 */
+	BPF_FUNC_map_peek_elem,
 
 	__BPF_FUNC_MAX_ID,
 };
