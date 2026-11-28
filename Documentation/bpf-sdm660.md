@@ -147,8 +147,33 @@ union 位置放 `bpf_lru_node`，两者冲突。
 `hash_offset`；`BUILD_BUG_ON` 要求的
 `offsetof(htab) == offsetof(fnode.next)` 也成立。
 
-**这次重构踩到并修掉的一个真实缺陷**（值得记住，因为它影响所有
-prealloc 的普通 hash map，不只 LRU）：
+**这次重构踩到并修掉的两处真实缺陷**（都影响所有 prealloc 的普通
+hash map，不只 LRU；而且都是编译和 CI 发现不了、只在运行时才触发的类型）：
+
+1. **元素双重持有**
+
+4.4 的 `htab_elem` 靠 `extra_elem_state state` 区分「这是本 CPU 的备用
+元素，别推回 freelist」。去掉 state 换成 `bpf_lru_node` 之后，这个保护
+没了，但 `htab_map_update_elem()` 里仍对 `l_old` 无条件调
+`free_htab_elem()`。而 `alloc_htab_elem()` 在 prealloc + 替换旧元素时
+已经把 `l_old` 换进了备用槽 —— 同一元素同时被备用槽和 freelist 持有，
+之后可能被分配给两个不同的 key，造成内存踩踏。
+
+修法与 4.9 一致：只对非 prealloc 才真正释放。
+
+2. **`prealloc_init()` / `alloc_extra_elems()` 调用顺序**
+
+4.9 的 `alloc_extra_elems()` 靠 `pcpu_freelist_pop()` 从 freelist 里借
+元素放进 per-cpu 槽，而 freelist 只有 `prealloc_init()` 才初始化。
+先调 `alloc_extra_elems()` 等于在**未初始化的** freelist 上 pop，
+拿到野指针。
+
+修法：改成先 `prealloc_init()`，成功后再 `alloc_extra_elems()`；
+失败清理标签同步改为先 `prealloc_destroy()` 再释放 `extra_elems`。
+
+共同教训：**为腾 union 位置而删除状态字段这类重构，必须同步检查所有
+依赖该字段的调用点，以及所有依赖「某结构已被初始化」的调用顺序**，
+不能只改结构体定义。
 
 4.4 的 `htab_elem` 靠 `extra_elem_state state` 区分「这是本 CPU 的备用元素，
 别推回 freelist」。去掉 state 换成 `bpf_lru_node` 之后，这个保护没了，
