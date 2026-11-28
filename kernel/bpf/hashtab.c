@@ -371,24 +371,34 @@ static struct bpf_map *htab_map_alloc(union bpf_attr *attr)
 		raw_spin_lock_init(&htab->buckets[i].lock);
 	}
 
-	/* 备用元素池只服务于「prealloc 的普通 map」；LRU map 由 LRU 列表
+	/* 注意顺序：必须先 prealloc_init() 再 alloc_extra_elems()。
+	 * alloc_extra_elems() 要往 per-cpu 槽里放元素，取自 freelist，
+	 * 而 freelist 只有 prealloc_init() 才初始化。写反了会在
+	 * 未初始化的 freelist 上 pop，拿到野指针。
+	 *
+	 * 备用元素池只服务于「prealloc 的普通 map」；LRU map 由 LRU 列表
 	 * 自己管理淘汰，不需要额外元素。
 	 */
-	if (htab_is_prealloc(htab) && !htab_is_lru(htab) && !percpu) {
-		err = alloc_extra_elems(htab);
-		if (err)
-			goto free_buckets;
-	}
-
 	if (htab_is_prealloc(htab)) {
 		err = prealloc_init(htab);
 		if (err)
-			goto free_extra_elems;
+			goto free_buckets;
+
+		if (!htab_is_lru(htab) && !percpu) {
+			err = alloc_extra_elems(htab);
+			if (err)
+				goto free_prealloc;
+		}
 	}
 
 	return &htab->map;
 
-free_extra_elems:
+free_prealloc:
+	/* alloc_extra_elems() 只在全部成功时才写 htab->extra_elems，
+	 * 失败时它还是 NULL，free_percpu 会直接返回；这里显式清理，
+	 * 避免理论上的分配后赋值前失败造成的泄漏。
+	 */
+	prealloc_destroy(htab);
 	free_percpu(htab->extra_elems);
 free_buckets:
 	bpf_map_area_free(htab->buckets);
@@ -694,18 +704,10 @@ static struct htab_elem *alloc_htab_elem(struct bpf_htab *htab, void *key,
 			}
 		}
 
-		if (!onallcpus) {
-			/* copy true value_size bytes */
-			memcpy(this_cpu_ptr(pptr), value, htab->map.value_size);
-		} else {
-			int off = 0, cpu;
-
-			for_each_possible_cpu(cpu) {
-				bpf_long_memcpy(per_cpu_ptr(pptr, cpu),
-						value + off, size);
-				off += size;
-			}
-		}
+		/* 复用 pcpu_copy_value()：与 LRU per-cpu 路径共用同一份
+		 * 拷贝语义，避免两处各自演化后行为不一致。
+		 */
+		pcpu_copy_value(htab, pptr, value, onallcpus);
 		if (!prealloc)
 			htab_elem_set_ptr(l_new, key_size, pptr);
 	} else {
