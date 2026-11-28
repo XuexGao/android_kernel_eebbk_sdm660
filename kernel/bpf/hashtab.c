@@ -778,7 +778,19 @@ static int htab_map_update_elem(struct bpf_map *map, void *key, void *value,
 	hlist_nulls_add_head_rcu(&l_new->hash_node, head);
 	if (l_old) {
 		hlist_nulls_del_rcu(&l_old->hash_node);
-		free_htab_elem(htab, l_old);
+		/* prealloc 时不能 free：alloc_htab_elem() 在 old_elem 非空
+		 * 那条路上已经把它换进本 CPU 的 extra_elems 槽
+		 * （*pl_new = old_elem），它此刻是「备用元素」而不是空闲
+		 * 元素。若这里再 free_htab_elem() 推回 freelist，同一个
+		 * 元素就被两处同时持有 —— 之后可能被分配给两个不同的
+		 * key，造成内存踩踏。
+		 *
+		 * 4.4 原来靠 l->state == HTAB_EXTRA_ELEM_USED 判断来避免
+		 * 这个问题；跟随 4.9 去掉 state 之后，改成按 prealloc 与否
+		 * 显式区分。
+		 */
+		if (!htab_is_prealloc(htab))
+			free_htab_elem(htab, l_old);
 	}
 	ret = 0;
 err:
