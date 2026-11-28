@@ -40,10 +40,10 @@ permissions:
   contents: read
 
 env:
-  # 与 AndroidKernel.mk 里 TARGET_KERNEL_CROSS_COMPILE_PREFIX 的约定一致。
-  # 注意：必须用 gcc-9 这套预编译工具链，不能用发行版自带的 gcc-13。
-  # 原因见下面「获取 gcc-9 工具链」那一步的注释。
-  CROSS_COMPILE: aarch64-linux-gnu-
+  # 这套预编译工具链的交叉前缀是 aarch64-buildroot-linux-gnu-（buildroot 风格），
+  # 不是发行版那种 aarch64-linux-gnu-。两者不通用，写错会 "No such file or directory"。
+  # 注意：必须用 gcc-9 这套，不能用发行版自带的 gcc-13，原因见获取工具链那一步。
+  CROSS_COMPILE: aarch64-buildroot-linux-gnu-
   ARCH: arm64
   DEFCONFIG_FRAGMENTS: vendor/eebbk/H7000.config vendor/eebbk/sdm660-common.config
   GCC_URL: https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-gnu-9.3
@@ -79,7 +79,7 @@ jobs:
           #   这是工具链版本不匹配，不是内核代码的问题 —— 用发行版 gcc 去
           #   编 4.4 内核本来就不受支持，压警告只会掩盖真问题。
           git clone --depth 1 -b "${GCC_BRANCH}" "${GCC_URL}" "${GITHUB_WORKSPACE}/gcc"
-          "${GITHUB_WORKSPACE}/gcc/bin/aarch64-linux-gnu-gcc" --version | head -1
+          "${GITHUB_WORKSPACE}/gcc/bin/${CROSS_COMPILE}gcc" --version | head -1
           echo "${GITHUB_WORKSPACE}/gcc/bin" >> "${GITHUB_PATH}"
 
       - name: 记录工具链版本
