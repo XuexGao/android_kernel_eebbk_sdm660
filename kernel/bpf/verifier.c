@@ -2080,6 +2080,46 @@ static void reg_set_min_max(struct bpf_reg_state *true_reg,
 		true_reg->min_value = val + 1;
 		true_reg->value_from_signed = value_from_signed;
 		break;
+	case BPF_JLT:
+		value_from_signed = false;
+		/* fallthrough */
+	case BPF_JSLT:
+		/* reg < val（真分支）/ reg >= val（假分支）。
+		 * 4.4 的模型是"单区间 + 有无符号标志"：真分支把上界压到
+		 * val-1，假分支把下界抬到 val。无符号时下界必须从 0 起算，
+		 * 否则负数下界在无符号比较里没有意义。
+		 */
+		if (true_reg->value_from_signed != value_from_signed)
+			reset_reg_range_values(true_reg, 0);
+		if (false_reg->value_from_signed != value_from_signed)
+			reset_reg_range_values(false_reg, 0);
+		if (opcode == BPF_JLT) {
+			/* Unsigned comparison, the minimum value is 0. */
+			true_reg->min_value = 0;
+		}
+		true_reg->max_value = val - 1;
+		true_reg->value_from_signed = value_from_signed;
+		false_reg->min_value = val;
+		false_reg->value_from_signed = value_from_signed;
+		break;
+	case BPF_JLE:
+		value_from_signed = false;
+		/* fallthrough */
+	case BPF_JSLE:
+		/* reg <= val（真分支）/ reg > val（假分支）。 */
+		if (true_reg->value_from_signed != value_from_signed)
+			reset_reg_range_values(true_reg, 0);
+		if (false_reg->value_from_signed != value_from_signed)
+			reset_reg_range_values(false_reg, 0);
+		if (opcode == BPF_JLE) {
+			/* Unsigned comparison, the minimum value is 0. */
+			true_reg->min_value = 0;
+		}
+		true_reg->max_value = val;
+		true_reg->value_from_signed = value_from_signed;
+		false_reg->min_value = val + 1;
+		false_reg->value_from_signed = value_from_signed;
+		break;
 	case BPF_JGE:
 		value_from_signed = false;
 		/* fallthrough */
@@ -2180,6 +2220,46 @@ static void reg_set_min_max_inv(struct bpf_reg_state *true_reg,
 		true_reg->max_value = val;
 		true_reg->value_from_signed = value_from_signed;
 		break;
+	case BPF_JLT:
+		value_from_signed = false;
+		/* fallthrough */
+	case BPF_JSLT:
+		/* 常量在左边：val < reg（真分支）/ val >= reg（假分支），
+		 * 也就是真分支 reg > val，假分支 reg <= val。
+		 */
+		if (true_reg->value_from_signed != value_from_signed)
+			reset_reg_range_values(true_reg, 0);
+		if (false_reg->value_from_signed != value_from_signed)
+			reset_reg_range_values(false_reg, 0);
+		if (opcode == BPF_JLT) {
+			/* Unsigned comparison, the minimum value is 0. */
+			false_reg->min_value = 0;
+		}
+		true_reg->min_value = val + 1;
+		true_reg->value_from_signed = value_from_signed;
+		false_reg->max_value = val;
+		false_reg->value_from_signed = value_from_signed;
+		break;
+	case BPF_JLE:
+		value_from_signed = false;
+		/* fallthrough */
+	case BPF_JSLE:
+		/* 常量在左边：val <= reg（真分支）/ val > reg（假分支），
+		 * 也就是真分支 reg >= val，假分支 reg < val。
+		 */
+		if (true_reg->value_from_signed != value_from_signed)
+			reset_reg_range_values(true_reg, 0);
+		if (false_reg->value_from_signed != value_from_signed)
+			reset_reg_range_values(false_reg, 0);
+		if (opcode == BPF_JLE) {
+			/* Unsigned comparison, the minimum value is 0. */
+			false_reg->min_value = 0;
+		}
+		true_reg->min_value = val;
+		true_reg->value_from_signed = value_from_signed;
+		false_reg->max_value = val - 1;
+		false_reg->value_from_signed = value_from_signed;
+		break;
 	default:
 		break;
 	}
@@ -2239,7 +2319,26 @@ static int check_cond_jmp_op(struct bpf_verifier_env *env,
 	u8 opcode = BPF_OP(insn->code);
 	int err;
 
-	if (opcode > BPF_EXIT) {
+	/* BPF_JLT/JLE/JSLT/JSLE 的编码（0xa0..0xd0）大于 BPF_EXIT(0x90)，
+	 * 用 opcode > BPF_EXIT 判断会把这四个合法跳转误判为非法。改成按
+	 * 已知集合白名单判断；同时把 opcode 收窄到 u8 之后再比较（opcode
+	 * 本身就是 u8，这里保持显式）。
+	 */
+	switch (opcode) {
+	case BPF_JA:
+	case BPF_JEQ:
+	case BPF_JNE:
+	case BPF_JGT:
+	case BPF_JGE:
+	case BPF_JLT:
+	case BPF_JLE:
+	case BPF_JSGT:
+	case BPF_JSGE:
+	case BPF_JSLT:
+	case BPF_JSLE:
+	case BPF_JSET:
+		break;
+	default:
 		verbose("invalid BPF_JMP opcode %x\n", opcode);
 		return -EINVAL;
 	}
