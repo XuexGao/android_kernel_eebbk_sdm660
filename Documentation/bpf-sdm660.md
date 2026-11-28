@@ -147,16 +147,48 @@ union 位置放 `bpf_lru_node`，两者冲突。
 `hash_offset`；`BUILD_BUG_ON` 要求的
 `offsetof(htab) == offsetof(fnode.next)` 也成立。
 
+### 8. `BPF_MAP_TYPE_ARRAY_OF_MAPS`（map-in-map）
+
+value 是「另一个 map 的 fd」，用于批量切换内层 map。跨四个层面：
+`struct bpf_map` 加 `inner_map_meta`、`bpf_attr` 加 `inner_map_fd`、
+新增 `map_in_map.c`、`arraymap.c` 加 `ARRAY_OF_MAPS`、verifier 的
+`mark_map_reg()` 补 inner_map_meta 处理。
+
+verifier 那处是让 map-in-map 真正可用的关键：lookup 外层 map 拿到的
+`PTR_TO_MAP_VALUE` 实际是指向内层 map 的指针，必须改标成
+`CONST_PTR_TO_MAP` 并挂上内层元信息，否则后续拿它做 map 操作会失败。
+
+**一处防漏洞的改动**：syscall 的 `map_lookup_elem` 对 ARRAY_OF_MAPS
+直接返回 `-EOPNOTSUPP`。ARRAY_OF_MAPS 的 value 是内核指针，不走特判
+就会落进通用 else 分支，把内核地址 `copy_to_user` 出去 —— 信息泄露，
+还等于给用户态一个内核指针。4.9 用 `bpf_map_fd_sys_lookup_elem()`
+把指针换成 `map->id`，而 4.4 整棵树没有 map ID 基础设施
+（无 `map_idr` / `BPF_MAP_GET_FD_BY_ID` / `bpf_map.id`），做不了这个转换。
+宁可显式拒绝也不留这条路；BPF 程序内的 lookup 不受影响。
+
+另一个容易漏的点：`BPF_MAP_CREATE_LAST_FIELD` 必须从 `map_flags` 改成
+`inner_map_fd`。`CHECK_ATTR` 把「末字段之后」当保留区要求全零，
+若还停在 `map_flags`，合法的 `inner_map_fd` 会被判成非法。
+
 ## 还差的（按难度递增）
 
-### 需要先搬 BTF
+### 需要补底层设施（mmap/poll、cgroup 存储、hash 版 map-in-map）
 
-- `BPF_MAP_TYPE_ARRAY_OF_MAPS` / `HASH_OF_MAPS`（map-in-map）
-  参考树实现依赖 `map->inner_map_meta`、`map->spin_lock_off`、
-  `bpf_map_inc()`（4.9 起是单参）、`BPF_OBJ_NAME_LEN` 等，4.4 都没有。
+- `BPF_MAP_TYPE_HASH_OF_MAPS`（map-in-map 的 hash 版）
+  `ARRAY_OF_MAPS` 已移植，hash 版还需要 hashtab 侧的内层 map 支持
+  （`htab_of_map_alloc` + `bpf_fd_htab_map_*`）。
 
-- `BPF_MAP_TYPE_RINGBUF`、`BPF_MAP_TYPE_SK_STORAGE`、`CGROUP_STORAGE`
-  都依赖 BTF 或 cgroup 存储框架。
+- `BPF_MAP_TYPE_SK_STORAGE`、`CGROUP_STORAGE`
+  依赖 cgroup 存储框架与 `struct sock` 的 bpf 字段。
+
+- `BPF_MAP_TYPE_RINGBUF`
+  注意：它**并不真的依赖 BTF**（源码里只是 `#include <linux/btf.h>`，
+  没有任何 btf_* 调用）。真正的阻碍在 map 的 mmap/poll 那一层：
+  4.4 的 `bpf_map_ops` 没有 `map_mmap`/`map_poll`，`bpf_map_fops` 也没有
+  `.mmap`/`.poll`；而 4.9 的 `bpf_map_mmap()` 依赖
+  `map->freeze_mutex` / `frozen` / `writecnt` 三个 4.4 没有的字段
+  （那套是配合 `BPF_MAP_FREEZE` 的）。要移植得先把这层补上，
+  或者写一个不带 freeze 语义的简化版。
 
 ### 需要动网络核心，不建议在这棵树上做
 
