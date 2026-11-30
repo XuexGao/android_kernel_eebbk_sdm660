@@ -40,6 +40,16 @@ static int flags_by_sb(int s_flags)
 	return flags;
 }
 
+/* SUSFS 需要从 fs/susfs.c 调用这两个 static 函数（SUS_KSTAT 伪造 statfs
+ * 时要用非 sus 挂载点的 statfs 结果）。原函数在 4.4 里是 static，
+ * 这里保留原实现不动，另加一对非 static 的 wrapper 暴露出去 ——
+ * 比把 static 去掉影响面小（不改动原有调用点的可见性）。
+ */
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+int statfs_by_dentry_wrapper(struct dentry *dentry, struct kstatfs *buf);
+int calculate_f_flags_wrapper(struct vfsmount *mnt);
+#endif
+
 static int calculate_f_flags(struct vfsmount *mnt)
 {
 	return ST_VALID | flags_by_mnt(mnt->mnt_flags) |
@@ -62,6 +72,18 @@ static int statfs_by_dentry(struct dentry *dentry, struct kstatfs *buf)
 		buf->f_frsize = buf->f_bsize;
 	return retval;
 }
+
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+int statfs_by_dentry_wrapper(struct dentry *dentry, struct kstatfs *buf)
+{
+	return statfs_by_dentry(dentry, buf);
+}
+
+int calculate_f_flags_wrapper(struct vfsmount *mnt)
+{
+	return calculate_f_flags(mnt);
+}
+#endif
 
 int vfs_statfs(struct path *path, struct kstatfs *buf)
 {
