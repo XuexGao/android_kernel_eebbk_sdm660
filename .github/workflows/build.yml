@@ -152,6 +152,65 @@ jobs:
             || { echo "::error::未开启 APPENDED_DTB_IMAGE，不会产出 Image.gz-dtb"; exit 1; }
           echo "  OK   H7000 dtb 与 Image.gz-dtb 均已配置"
 
+      - name: 校验 KernelSU / SUSFS 集成
+        run: |
+          set -euo pipefail
+
+          # 配置层：KSU 与 SUSFS 必须真的生效。fragment 里写了不等于生效，
+          # KSU_SUSFS 还额外依赖 THREAD_INFO_IN_TASK && 64BIT，依赖不满足时
+          # Kconfig 会静默丢掉。
+          for sym in KSU KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT \
+                     KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME \
+                     KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                     KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+                     KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do
+            v="$(grep -E "^CONFIG_${sym}=" out/.config | head -1 || true)"
+            case "${v}" in
+              "CONFIG_${sym}=y") echo "  OK   ${sym}=y" ;;
+              *) echo "::error::KSU 配置缺失: ${sym} 实际为 '${v:-未设置}'"; exit 1 ;;
+            esac
+          done
+
+          # hook 模式必须落在 SUSFS inline。三个选项在 Kconfig 里是互斥的，
+          # 选错会走 tracepoint 或 manual 分支，4.4 上都不成立。
+          if grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y' out/.config; then
+            echo "::error::CONFIG_KSU_TRACEPOINT_HOOK=y 在 4.4 上不可用"; exit 1
+          fi
+          if grep -q '^CONFIG_KSU_MANUAL_HOOK=y' out/.config; then
+            echo "::error::CONFIG_KSU_MANUAL_HOOK=y 与 KSU_SUSFS 互斥"; exit 1
+          fi
+          echo "  OK   hook 模式为 SUSFS inline"
+
+          # 源码层：BakaSU 的 inline_hook_check.mk 会在编译期检查这 7 个钩子，
+          # 缺任何一个都会直接 $(error) 中断。这里提前查，报错信息更明确。
+          for pair in \
+              "kernel/sys.c:ksu_handle_setresuid" \
+              "fs/exec.c:ksu_handle_execveat" \
+              "fs/open.c:ksu_handle_faccessat" \
+              "fs/read_write.c:ksu_handle_sys_read" \
+              "fs/stat.c:ksu_handle_stat" \
+              "kernel/reboot.c:ksu_handle_sys_reboot" \
+              "drivers/input/input.c:ksu_handle_input_handle_event"; do
+            f="${pair%%:*}"; sym="${pair##*:}"
+            grep -q "${sym}" "${f}" \
+              || { echo "::error::缺少 KSU 钩子 ${sym}（应在 ${f}）"; exit 1; }
+          done
+          echo "  OK   7 个 KSU 内核钩子齐备"
+
+          # 构建接线
+          for f in drivers/Kconfig drivers/Makefile fs/Makefile; do
+            test -f "${f}" || { echo "::error::缺少 ${f}"; exit 1; }
+          done
+          grep -q 'kernelsu/Kconfig' drivers/Kconfig \
+            || { echo "::error::drivers/Kconfig 未 source kernelsu/Kconfig"; exit 1; }
+          grep -q 'CONFIG_KSU.*kernelsu/' drivers/Makefile \
+            || { echo "::error::drivers/Makefile 未挂载 kernelsu/"; exit 1; }
+          grep -q 'susfs.o' fs/Makefile \
+            || { echo "::error::fs/Makefile 未挂载 susfs.o"; exit 1; }
+          test -d KernelSU/kernel \
+            || { echo "::error::缺少 KernelSU/kernel"; exit 1; }
+          echo "  OK   KSU/SUSFS 构建接线完整"
+
       - name: 编译内核
         run: |
           set -euo pipefail
