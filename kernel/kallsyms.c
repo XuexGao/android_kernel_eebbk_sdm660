@@ -12,12 +12,17 @@
  *      compression (see scripts/kallsyms.c for a more complete description)
  */
 #include <linux/kallsyms.h>
-#ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
-#include <linux/susfs_def.h>
-#endif
 #include <linux/module.h>
 #include <linux/init.h>
 #include <linux/seq_file.h>
+#ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+/* susfs_def.h 里的 inline 函数用到 current_uid()/test_thread_flag() 等，
+ * 必须先包含 sched.h 与 cred.h，否则会报 implicit declaration。
+ */
+#include <linux/sched.h>
+#include <linux/cred.h>
+#include <linux/susfs_def.h>
+#endif
 #include <linux/fs.h>
 #include <linux/kdb.h>
 #include <linux/err.h>
