@@ -1611,6 +1611,13 @@ static int susfs_parse_priority_app_names(char *app_str, unsigned long *bits, bo
 	return 0;
 }
 
+/* 兼容别名：新版 BakaSU 用 susfs_set_sus_path_uid_filter 这个名字，
+ * 与 v2.4.0 的 susfs_set_priority_uid_filter 是同一功能，直接转发。 */
+void susfs_set_sus_path_uid_filter(void __user **user_info)
+{
+	susfs_set_priority_uid_filter(user_info);
+}
+
 void susfs_set_priority_uid_filter(void __user **user_info) {
 	struct st_susfs_priority_uid_filter *info = NULL;
 	struct susfs_priority_uid_filter_bitmap *new_bitmap = NULL;

@@ -47,6 +47,12 @@
 #define CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING 0x60010
 #define CMD_SUSFS_ADD_SUS_MAP 0x60020
 #define CMD_SUSFS_SET_PRIORITY_UID_FILTER 0x60030
+/* 兼容别名：新版 BakaSU 把这个功能改名为 SUS_PATH_UID_FILTER，
+ * 但功能与 v2.4.0 的 PRIORITY_UID_FILTER 是同一个（都是给 sus_path
+ * 设置按 uid 范围的过滤位图）。这里保留同一份底层实现，
+ * 只补上新名字，避免为一处改名整体升级 SUSFS。
+ */
+#define CMD_SUSFS_SET_SUS_PATH_UID_FILTER 0x60030
 
 #define SUSFS_MAX_LEN_PATHNAME 256 // 256 should address many paths already unless you are doing some strange experimental stuff, then set your own desired length
 #define SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE 8192 // 8192 is enough I guess

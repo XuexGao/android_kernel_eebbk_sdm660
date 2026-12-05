@@ -3,20 +3,20 @@
 #include <linux/kobject.h>
 #include <linux/module.h>
 #include <linux/rcupdate.h>
+/* 4.4 适配：<generated/compile.h> 由更新的内核（4.5+）的 mkcompile_h
+ * 生成。4.4 虽然也会写 UTS_MACHINE/UTS_VERSION 等宏，但顶层 Makefile
+ * 没有把它装到 include/generated/compile.h，直接包含会报文件不存在。
+ * 这里在 4.4 上自己补出用到的 UTS_MACHINE。
+ *
+ * <linux/version.h> 必须放在这里之前，否则下面 #if 里的
+ * LINUX_VERSION_CODE 还没定义。
+ */
 #include <linux/version.h> /* LINUX_VERSION_CODE, KERNEL_VERSION macros */
 #ifndef MODULE
-/* 4.4 的 scripts/mkcompile_h 虽然会写 UTS_MACHINE/UTS_VERSION/
- * LINUX_COMPILE_*，但顶层的 Makefile 没有把结果装到
- * include/generated/compile.h（那个目标更新的内核才有）。
- * 本文件只用到 UTS_MACHINE 一个宏，所以 4.4 上直接补定义，
- * 更新的内核仍走正常头文件。
- */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)
 #include <generated/compile.h>
 #else
-#ifndef UTS_MACHINE
 #define UTS_MACHINE "arm64"
-#endif
 #endif
 #endif
 #include <linux/moduleparam.h>
@@ -38,6 +38,7 @@
 #include "ksu.h"
 #include "infra/file_wrapper.h"
 #include "selinux/selinux.h"
+#include "selinux/sepolicy.h"
 #include "hook/setuid_hook.h"
 #include "compat/kernel_compat.h"
 #include "feature/shell_su_adb_only.h"
@@ -46,7 +47,7 @@
 #include "feature/dynamic_manager.h"
 #include "feature/module_blacklist.h"
 #include "feature/sucompat.h"
-#include "feature/selinux_hide.h"
+#include "feature/selinux_hide/selinux_hide.h"
 #include "infra/symbol_resolver.h"
 #include "preinit/preinit.h"
 #include "uapi/supercall.h"
@@ -348,6 +349,7 @@ void __exit kernelsu_exit(void)
 
     ksu_shell_su_adb_only_exit();
     ksu_selinux_hide_exit();
+    ksu_original_symbols_exit();
     ksu_adb_root_exit();
     ksu_sulog_exit();
     ksu_feature_exit();

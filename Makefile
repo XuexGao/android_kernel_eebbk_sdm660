@@ -1,8 +1,18 @@
 VERSION = 4
 PATCHLEVEL = 4
 SUBLEVEL = 302
+# EXTRAVERSION 会直接拼在版本号后面（uname -r）。这里指向上游版本串
+# "4.4.302"，所以留空；编译者信息由 KBUILD_BUILD_USER/HOST 控制，
+# 在顶层 Makefile 下方设置，使 uname -v 显示 "XuexGao@localhost"。
 EXTRAVERSION =
 NAME = Blurry Fish Butt
+
+# 编译者信息（显示在 uname -v / /proc/version 里）。
+# 用 ?= 是为了允许外部环境覆盖；不设置时脚本会退回 whoami / hostname，
+# 那会得到 CI runner 的随机用户名，导致每次构建版本串都不一样。
+KBUILD_BUILD_USER ?= XuexGao
+KBUILD_BUILD_HOST ?= localhost
+export KBUILD_BUILD_USER KBUILD_BUILD_HOST
 
 # *DOCUMENTATION*
 # To see a list of typical targets execute "make help"

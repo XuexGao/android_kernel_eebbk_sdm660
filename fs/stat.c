@@ -12,6 +12,9 @@
 #include <linux/fs.h>
 #include <linux/namei.h>
 #include <linux/security.h>
+#ifdef CONFIG_KSU_SUSFS
+extern void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr);
+#endif
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 #include <linux/susfs_def.h>
 extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
@@ -113,6 +116,14 @@ int vfs_fstat(unsigned int fd, struct kstat *stat)
 
 	if (f.file) {
 		error = vfs_getattr(&f.file->f_path, stat);
+#ifdef CONFIG_KSU_SUSFS
+		/* BakaSU 新增的强制钩子（inline_hook_check.mk 会检查）。
+		 * 用于把注入的 init.rc 内容长度叠加到 init.rc 的 st_size 上，
+		 * 使模块对 init.rc 的修改在 stat 结果里看起来是原有大小。
+		 */
+		if (!error)
+			ksu_handle_vfs_fstat(fd, &stat->size);
+#endif
 		fdput(f);
 	}
 	return error;
@@ -123,6 +134,7 @@ EXPORT_SYMBOL(vfs_fstat);
 extern int ksu_handle_stat(int *dfd, const char __user **filename_user,
 			   int *flags);
 #endif
+
 
 
 int vfs_fstatat(int dfd, const char __user *filename, struct kstat *stat,
