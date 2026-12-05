@@ -198,12 +198,16 @@ jobs:
               "fs/open.c:SUSFS_IS_INODE_OPEN_REDIRECT" \
               "fs/proc_namespace.c:susfs_should_hide_mnt" \
               "fs/proc/cmdline.c:susfs_spoof_cmdline_or_bootconfig" \
-              "kernel/sys.c:susfs_spoof_uname"; do
+              "kernel/sys.c:susfs_spoof_uname" \
+              "fs/statfs.c:susfs_statfs_by_dentry" \
+              "fs/proc/task_mmu.c:SUSFS_IS_INODE_SUS_MAP" \
+              "security/selinux/avc.c:susfs_is_avc_log_spoofing_enabled" \
+              "KernelSU/kernel/selinux/rules.c:qti_init_shell"; do
             f="${pair%%:*}"; sym="${pair##*:}"
             grep -q "${sym}" "${f}" \
               || { echo "::error::缺少 KSU 钩子 ${sym}（应在 ${f}）"; exit 1; }
           done
-          echo "  OK   KSU 内核钩子齐备（7 个强制 + 8 个 SUSFS 功能钩子）"
+          echo "  OK   KSU 内核钩子齐备（7 个强制 + 12 个 SUSFS 功能钩子 + 设备策略）"
 
           # 构建接线
           for f in drivers/Kconfig drivers/Makefile fs/Makefile; do

@@ -6,6 +6,15 @@
 #include <linux/namei.h>
 #include <linux/statfs.h>
 #include <linux/security.h>
+
+#if defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_SUS_MOUNT)
+/* susfs_def.h 的 inline 用到 current_uid()/thread flag，
+ * 必须放在 sched.h/cred.h 之后。fs.h 已带入这些，这里补 sched.h 保证顺序。
+ */
+#include <linux/sched.h>
+#include <linux/cred.h>
+#include <linux/susfs_def.h>
+#endif
 #include <linux/uaccess.h>
 #include "internal.h"
 
@@ -48,6 +57,12 @@ static int flags_by_sb(int s_flags)
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 int statfs_by_dentry_wrapper(struct dentry *dentry, struct kstatfs *buf);
 int calculate_f_flags_wrapper(struct vfsmount *mnt);
+extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
+extern int susfs_sus_kstat_spoof_vfs_statfs(struct inode *inode,
+					    struct kstatfs *buf, bool *is_fuse);
+#endif
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+extern struct vfsmount *susfs_get_non_sus_vfsmnt_from_vfsmnt(struct vfsmount *vfsmnt);
 #endif
 
 static int calculate_f_flags(struct vfsmount *mnt)
@@ -74,6 +89,37 @@ static int statfs_by_dentry(struct dentry *dentry, struct kstatfs *buf)
 }
 
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+/* SUSFS: kstat 伪造路径下要用被伪造后的 statfs 数据，
+ * 内容与 statfs_by_dentry 一致，只是先走 spoof 分支。
+ */
+static int susfs_statfs_by_dentry(struct dentry *dentry, struct vfsmount *mnt,
+				  struct kstatfs *buf, bool *is_fuse)
+{
+	int retval;
+
+	if (!dentry->d_sb->s_op->statfs)
+		return -ENOSYS;
+
+	memset(buf, 0, sizeof(*buf));
+	retval = security_sb_statfs(dentry);
+	if (retval)
+		return retval;
+	if (!susfs_sus_kstat_spoof_vfs_statfs(d_backing_inode(dentry), buf, is_fuse)) {
+		if (buf->f_frsize == 0)
+			buf->f_frsize = buf->f_bsize;
+		return retval;
+	}
+	retval = dentry->d_sb->s_op->statfs(dentry, buf);
+	if (retval == 0) {
+		buf->f_flags = calculate_f_flags(mnt);
+		if (buf->f_frsize == 0)
+			buf->f_frsize = buf->f_bsize;
+	}
+	return retval;
+}
+#endif /* CONFIG_KSU_SUSFS_SUS_KSTAT (susfs_statfs_by_dentry) */
+
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 int statfs_by_dentry_wrapper(struct dentry *dentry, struct kstatfs *buf)
 {
 	return statfs_by_dentry(dentry, buf);
@@ -88,6 +134,50 @@ int calculate_f_flags_wrapper(struct vfsmount *mnt)
 int vfs_statfs(struct path *path, struct kstatfs *buf)
 {
 	int error;
+
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	/* SUSFS: 普通 app 进程对 sus_kstat 路径做 statfs 时返回伪造数据。
+	 * 注意这条路径下 f_flags 由 susfs_statfs_by_dentry 内部设置，
+	 * 不要在外面再调 calculate_f_flags。
+	 */
+	if (susfs_is_current_app_uid()) {
+		struct inode *inode = d_backing_inode(path->dentry);
+		bool is_fuse = false;
+
+		if (susfs_is_inode_sus_kstat(inode, &is_fuse))
+			return susfs_statfs_by_dentry(path->dentry, path->mnt,
+						      buf, &is_fuse);
+	}
+#endif
+
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	/* SUSFS: 进程处于 umounted 状态时，statfs 要用非 sus 挂载点的
+	 * 数据，否则可通过 statfs 结果反推出 sus 挂载点的存在。
+	 *
+	 * 引用计数：susfs_get_non_sus_vfsmnt_from_vfsmnt() 无论是否发生
+	 * 回溯，成功返回时都对 mnt 和 mnt_root 各取了一次引用，
+	 * 所以两条分支都必须 dput + mntput。
+	 */
+	if (likely(susfs_is_current_proc_umounted())) {
+		struct vfsmount *no_sus_vfsmnt;
+
+		no_sus_vfsmnt = susfs_get_non_sus_vfsmnt_from_vfsmnt(path->mnt);
+		if (path->mnt == no_sus_vfsmnt) {
+			dput(no_sus_vfsmnt->mnt_root);
+			mntput(no_sus_vfsmnt);
+			error = statfs_by_dentry(path->dentry, buf);
+			if (!error)
+				buf->f_flags = calculate_f_flags(path->mnt);
+			return error;
+		}
+		error = statfs_by_dentry(no_sus_vfsmnt->mnt_root, buf);
+		if (!error)
+			buf->f_flags = calculate_f_flags(no_sus_vfsmnt);
+		dput(no_sus_vfsmnt->mnt_root);
+		mntput(no_sus_vfsmnt);
+		return error;
+	}
+#endif
 
 	error = statfs_by_dentry(path->dentry, buf);
 	if (!error)

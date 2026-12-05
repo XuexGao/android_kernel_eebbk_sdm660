@@ -143,6 +143,13 @@ static void avc_dump_av(struct audit_buffer *ab, u16 tclass, u32 av)
  * @tsid: target security identifier
  * @tclass: target security class
  */
+#ifdef CONFIG_KSU_SUSFS
+/* SUSFS: avc 日志伪装用的 SID 与开关，由 fs/susfs.c 提供 */
+extern u32 susfs_ksu_sid;
+extern u32 susfs_priv_app_sid;
+extern struct static_key_false susfs_is_avc_log_spoofing_enabled;
+#endif
+
 static void avc_dump_query(struct audit_buffer *ab, u32 ssid, u32 tsid, u16 tclass)
 {
 	int rc;
@@ -158,6 +165,25 @@ static void avc_dump_query(struct audit_buffer *ab, u32 ssid, u32 tsid, u16 tcla
 	}
 
 	rc = security_sid_to_context(tsid, &scontext, &scontext_len);
+#ifdef CONFIG_KSU_SUSFS
+	/* SUSFS: 身份隐藏 —— 当拒绝记录的目标 SID 是 KSU 域时，
+	 * 把日志里的目标上下文换成 priv_app，避免从 avc 日志反查出 su 进程。
+	 *
+	 * 注意：这里必须自己 kfree(scontext)。参考实现在 goto 时漏了释放，
+	 * 那是一条每次拒绝都会触发的内存泄漏，这里补上。
+	 */
+	if (static_branch_likely(&susfs_is_avc_log_spoofing_enabled) &&
+	    unlikely(tsid == susfs_ksu_sid)) {
+		if (!rc) {
+			audit_log_format(ab, " tcontext=%s",
+					 "u:r:priv_app:s0:c512,c768");
+			kfree(scontext);
+		} else {
+			audit_log_format(ab, " tsid=%d", susfs_priv_app_sid);
+		}
+		goto skip_tsid_dump;
+	}
+#endif
 	if (rc)
 		audit_log_format(ab, " tsid=%d", tsid);
 	else {
@@ -165,6 +191,9 @@ static void avc_dump_query(struct audit_buffer *ab, u32 ssid, u32 tsid, u16 tcla
 		kfree(scontext);
 	}
 
+#ifdef CONFIG_KSU_SUSFS
+skip_tsid_dump:
+#endif
 	BUG_ON(!tclass || tclass >= ARRAY_SIZE(secclass_map));
 	audit_log_format(ab, " tclass=%s", secclass_map[tclass-1].name);
 }
