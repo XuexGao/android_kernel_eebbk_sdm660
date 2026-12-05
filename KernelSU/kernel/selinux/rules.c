@@ -309,6 +309,34 @@ void apply_kernelsu_rules()
     ksu_allow(db, "system_server", KERNEL_SU_DOMAIN, "process", "getpgid");
     ksu_allow(db, "system_server", KERNEL_SU_DOMAIN, "process", "sigkill");
 
+#ifdef CONFIG_KSU_SUSFS
+    /* ------------------------------------------------------------------
+     * H7000 (步步高 S5) 设备策略补充
+     *
+     * 这台机器的 ROM sepolicy 在 enforcing 下缺两条规则，表现为
+     * 全面屏手势栏消失。依据是真机 dmesg 的 avc 记录：
+     *
+     *   denied { set } for property=qemu.hw.mainkeys
+     *     scontext=u:r:qti_init_shell:s0
+     *     tcontext=u:object_r:default_prop:s0
+     *     tclass=property_service permissive=0
+     *
+     *   denied { write } for comm="SuiManager" name="fd"
+     *     scontext=u:r:platform_app:s0:c512,c768
+     *     tcontext=u:r:platform_app:s0:c512,c768
+     *     tclass=dir permissive=0 app=com.android.systemui
+     *
+     * qemu.hw.mainkeys 是系统用来声明「本机无物理导航键」的属性，
+     * SystemUI 依它决定是否启用手势导航。这条 set 被拒 -> 手势栏不出现。
+     * permissive 下只记录不拦截，所以此前用 permissive 时手势正常。
+     *
+     * 这里在开机应用 KSU 策略时一并补上，避免为两条规则去改 ROM。
+     * ------------------------------------------------------------------ */
+    ksu_allow(db, "qti_init_shell", "default_prop",
+              "property_service", "set");
+    ksu_allow(db, "platform_app", "platform_app", "dir", "write");
+#endif
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0) || defined(KSU_COMPAT_HAS_POLICY_MUTEX)
     rcu_assign_pointer(selinux_state.policy, pol);
     synchronize_rcu();
