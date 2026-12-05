@@ -211,7 +211,8 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
 	 * 时会调用 __wait_on_freeing_inode()，那里面会 schedule() 等待
 	 * I_NEW 被清除。若清除方需要同一把目录锁，即形成死锁 —— 表现为
 	 * 遍历大目录（模块 WebUI、B 站主页等）时进程 100% 无响应。
-	 * 实际隐藏改由 getdents 层按 dentry 判断（见下面 hide_sus_dentry）。
+	 * 实际的隐藏判断改在 getdents / getdents64 的 syscall 入口做，
+	 * 那里用的是已经持有的 file->f_inode，不经过哈希查找。
 	 */
 #endif
 	d_ino = ino;
