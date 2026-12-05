@@ -186,12 +186,6 @@ struct getdents_callback {
 	struct linux_dirent __user * previous;
 	int count;
 	int error;
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	/* SUSFS 需要按 inode 判断是否隐藏条目，而 4.4 的 dir_context
-	 * 回调里拿不到 sb，所以在 syscall 入口把 sb 传进来。
-	 */
-	struct super_block *sb;
-#endif
 };
 
 static int filldir(struct dir_context *ctx, const char *name, int namlen,
@@ -211,20 +205,14 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
 	if (reclen > buf->count)
 		return -EINVAL;
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	/* SUSFS: 目录里被隐藏的条目直接跳过，不返回给用户态。
-	 * 返回 0（而不是错误）让 iterate_dir 继续处理后面的条目。
+	/* SUSFS 的目录项隐藏在这里【不做】。
+	 * 原因：本回调运行在 iterate_dir() 持有 inode->i_mutex 的上下文里，
+	 * 而 4.4 的 ilookup() -> find_inode_fast() 在命中 I_FREEING/I_WILL_FREE
+	 * 时会调用 __wait_on_freeing_inode()，那里面会 schedule() 等待
+	 * I_NEW 被清除。若清除方需要同一把目录锁，即形成死锁 —— 表现为
+	 * 遍历大目录（模块 WebUI、B 站主页等）时进程 100% 无响应。
+	 * 实际隐藏改由 getdents 层按 dentry 判断（见下面 hide_sus_dentry）。
 	 */
-	{
-		struct inode *inode = ilookup(buf->sb, ino);
-
-		if (inode) {
-			bool hide = susfs_is_inode_sus_path(inode);
-
-			iput(inode);
-			if (hide)
-				return 0;
-		}
-	}
 #endif
 	d_ino = ino;
 	if (sizeof(d_ino) < sizeof(ino) && d_ino != ino) {
@@ -277,7 +265,14 @@ SYSCALL_DEFINE3(getdents, unsigned int, fd,
 		return -EBADF;
 
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	buf.sb = f.file->f_inode->i_sb;
+	/* SUSFS: 目录本身被标记为隐藏时，整次读取直接当作不存在。
+	 * 这里用的是已持有的 file->f_inode（不调用 ilookup），
+	 * 避开 4.4 ilookup 在持有目录锁时可能阻塞等待而导致死锁的问题。
+	 */
+	if (susfs_is_inode_sus_path(f.file->f_inode)) {
+		fdput(f);
+		return -ENOENT;
+	}
 #endif
 	error = iterate_dir(f.file, &buf.ctx);
 	if (error >= 0)
@@ -299,9 +294,6 @@ struct getdents_callback64 {
 	struct linux_dirent64 __user * previous;
 	int count;
 	int error;
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	struct super_block *sb;
-#endif
 };
 
 static int filldir64(struct dir_context *ctx, const char *name, int namlen,
@@ -319,20 +311,6 @@ static int filldir64(struct dir_context *ctx, const char *name, int namlen,
 	buf->error = -EINVAL;	/* only used if we fail.. */
 	if (reclen > buf->count)
 		return -EINVAL;
-#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	/* SUSFS: 同 filldir，隐藏条目直接跳过 */
-	if (buf->sb) {
-		struct inode *inode = ilookup(buf->sb, ino);
-
-		if (inode) {
-			bool hide = susfs_is_inode_sus_path(inode);
-
-			iput(inode);
-			if (hide)
-				return 0;
-		}
-	}
-#endif
 	dirent = buf->previous;
 	if (dirent) {
 		if (__put_user(offset, &dirent->d_off))
@@ -381,7 +359,14 @@ SYSCALL_DEFINE3(getdents64, unsigned int, fd,
 		return -EBADF;
 
 #ifdef CONFIG_KSU_SUSFS_SUS_PATH
-	buf.sb = f.file->f_inode->i_sb;
+	/* SUSFS: 目录本身被标记为隐藏时，整次读取直接当作不存在。
+	 * 这里用的是已持有的 file->f_inode（不调用 ilookup），
+	 * 避开 4.4 ilookup 在持有目录锁时可能阻塞等待而导致死锁的问题。
+	 */
+	if (susfs_is_inode_sus_path(f.file->f_inode)) {
+		fdput(f);
+		return -ENOENT;
+	}
 #endif
 	error = iterate_dir(f.file, &buf.ctx);
 	if (error >= 0)

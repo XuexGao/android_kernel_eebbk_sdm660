@@ -28,6 +28,8 @@
 #include "internal.h"
 #ifdef CONFIG_KSU_SUSFS
 #include <linux/susfs_def.h>
+/* KSU 域判定由 KernelSU 侧提供（selinux/selinux.c） */
+extern bool susfs_is_current_ksu_domain(void);
 #endif
 
 /* Maximum number of mounts in a mount namespace */
@@ -107,6 +109,26 @@ static int mnt_alloc_id(struct mount *mnt)
 {
 	int res;
 
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	/* SUSFS: KSU 进程（su 域）发起的挂载使用 >= DEFAULT_KSU_MNT_ID 的
+	 * 假 id 号段，普通挂载仍用内核原有的小整数段。
+	 * 这是挂载隐藏的「赋值」半边 —— 只有配上赋值，
+	 * susfs_should_hide_mnt() 里的 mnt_id >= DEFAULT_KSU_MNT_ID
+	 * 判断才有意义。
+	 */
+	if (susfs_is_current_ksu_domain()) {
+retry_ksu:
+		ida_pre_get(&mnt_id_ida, GFP_KERNEL);
+		spin_lock(&mnt_id_lock);
+		res = ida_get_new_above(&mnt_id_ida, DEFAULT_KSU_MNT_ID,
+					&mnt->mnt_id);
+		spin_unlock(&mnt_id_lock);
+		if (res == -EAGAIN)
+			goto retry_ksu;
+		return res;
+	}
+#endif
+
 retry:
 	ida_pre_get(&mnt_id_ida, GFP_KERNEL);
 	spin_lock(&mnt_id_lock);
@@ -125,8 +147,17 @@ static void mnt_free_id(struct mount *mnt)
 	int id = mnt->mnt_id;
 	spin_lock(&mnt_id_lock);
 	ida_remove(&mnt_id_ida, id);
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	/* 假 id（>= DEFAULT_KSU_MNT_ID）属于 KSU 专用号段，回收时不能
+	 * 把它回填到 mnt_id_start —— 那会把普通挂载的下一个 id 抬到 20 亿，
+	 * 之后所有普通挂载都会被误判成 sus 挂载而被隐藏。
+	 */
+	if (id < DEFAULT_KSU_MNT_ID && mnt_id_start > id)
+		mnt_id_start = id;
+#else
 	if (mnt_id_start > id)
 		mnt_id_start = id;
+#endif
 	spin_unlock(&mnt_id_lock);
 }
 
