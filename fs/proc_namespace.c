@@ -7,12 +7,40 @@
  *
  */
 #include <linux/mnt_namespace.h>
+
 #include <linux/nsproxy.h>
 #include <linux/security.h>
 #include <linux/fs_struct.h>
 #include "proc/internal.h" /* only for get_proc_task() in ->open() */
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+#include <linux/sched.h>
+#include <linux/cred.h>
+#include <linux/susfs_def.h>
+#endif
+
 
 #include "pnode.h"
+
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+/* susfs_def.h 的 inline 用到 current_uid()/thread flag，必须在
+ * sched.h/cred.h 之后包含，所以这里先只放 extern，头文件放到后面。
+ */
+extern bool susfs_is_current_ksu_domain(void);
+extern struct static_key_false susfs_is_hide_sus_mnts_for_non_su_procs_enabled;
+
+/* SUSFS 是否应该对当前进程隐藏这个挂载点。
+ * 条件：功能开关已开 && 当前不是 su 域进程 && 该 mnt 的 id 是 KSU 伪造的。
+ */
+static inline bool susfs_should_hide_mnt(struct vfsmount *mnt)
+{
+	if (!static_branch_likely(&susfs_is_hide_sus_mnts_for_non_su_procs_enabled))
+		return false;
+	if (unlikely(susfs_is_current_ksu_domain()))
+		return false;
+	return real_mount(mnt)->mnt_id >= DEFAULT_KSU_MNT_ID;
+}
+#endif
+
 #include "internal.h"
 
 static unsigned mounts_poll(struct file *file, poll_table *wait)
@@ -99,6 +127,12 @@ static int show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)
 	struct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };
 	struct super_block *sb = mnt_path.dentry->d_sb;
 
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	/* SUSFS: 对非 su 进程隐藏 KSU 创建的挂载点 */
+	if (susfs_should_hide_mnt(mnt))
+		return 0;
+#endif
+
 	if (sb->s_op->show_devname) {
 		err = sb->s_op->show_devname(m, mnt_path.dentry);
 		if (err)
@@ -134,6 +168,11 @@ static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 	struct super_block *sb = mnt->mnt_sb;
 	struct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };
 	int err = 0;
+
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	if (susfs_should_hide_mnt(mnt))
+		return 0;
+#endif
 
 	seq_printf(m, "%i %i %u:%u ", r->mnt_id, r->mnt_parent->mnt_id,
 		   MAJOR(sb->s_dev), MINOR(sb->s_dev));

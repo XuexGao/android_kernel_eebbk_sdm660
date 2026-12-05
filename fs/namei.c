@@ -41,6 +41,12 @@
 #include "internal.h"
 #include "mount.h"
 
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH)
+#include <linux/susfs_def.h>
+extern bool susfs_is_inode_sus_path(struct inode *inode);
+extern const struct qstr susfs_fake_qstr_name;
+#endif
+
 #define CREATE_TRACE_POINTS
 #include <trace/events/namei.h>
 
@@ -1663,7 +1669,32 @@ static struct dentry *__lookup_hash(struct qstr *name,
 	if (!need_lookup)
 		return dentry;
 
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	/* SUSFS: 被隐藏的路径在 lookup 时要表现得像「不存在」。
+	 * 做法是把结果 dentry 换成同名不同 qstr 的假 dentry，
+	 * 让上层看到的是一个查不到东西的负 dentry。
+	 *
+	 * 4.9 的参考实现在 lookup_open()/lookup_fast() 里有更完整的
+	 * RCU-walk 处理（依赖 d_alloc_parallel、ND_STATE_* 等 4.9 才有的
+	 * 机制）；4.4 这里是较简单的 __lookup_hash 路径，只做这一步
+	 * 基础隐藏。文件名和 lookup_dcache 的碰撞由 fake qstr 避免。
+	 */
+	{
+		struct dentry *res = lookup_real(base->d_inode, dentry, flags);
+
+		if (res && !IS_ERR(res) && res->d_inode &&
+		    susfs_is_inode_sus_path(res->d_inode)) {
+			dput(res);
+			dentry = d_alloc(base, &susfs_fake_qstr_name);
+			if (unlikely(!dentry))
+				return ERR_PTR(-ENOMEM);
+			return lookup_real(base->d_inode, dentry, flags);
+		}
+		return res;
+	}
+#else
 	return lookup_real(base->d_inode, dentry, flags);
+#endif
 }
 
 /*

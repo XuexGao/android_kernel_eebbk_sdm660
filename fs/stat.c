@@ -12,6 +12,13 @@
 #include <linux/fs.h>
 #include <linux/namei.h>
 #include <linux/security.h>
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+#include <linux/susfs_def.h>
+extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
+extern void susfs_sus_kstat_spoof_generic_fillattr(struct inode *inode,
+						   struct kstat *stat,
+						   u32 result_mask);
+#endif
 #include <linux/syscalls.h>
 #include <linux/pagemap.h>
 
@@ -53,6 +60,31 @@ int vfs_getattr_nosec(struct path *path, struct kstat *stat)
 {
 	struct inode *inode = d_backing_inode(path->dentry);
 
+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	/* SUSFS: 对普通 app 进程（uid >= 10000）伪造被标记路径的 kstat，
+	 * 让文件大小/时间戳/权限看起来和真实文件不同。
+	 */
+	if (susfs_is_current_app_uid()) {
+		bool is_fuse = false;
+
+		if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {
+			if (inode->i_op->getattr) {
+				int ret = inode->i_op->getattr(path->mnt,
+							       path->dentry, stat);
+
+				if (ret)
+					return ret;
+			} else {
+				generic_fillattr(inode, stat);
+			}
+			susfs_sus_kstat_spoof_generic_fillattr(inode, stat,
+					is_fuse ? STATX_SUS_KSTAT_FUSE
+						: STATX_SUS_KSTAT);
+			return 0;
+		}
+	}
+#endif
+
 	if (inode->i_op->getattr)
 		return inode->i_op->getattr(path->mnt, path->dentry, stat);
 
@@ -91,6 +123,7 @@ EXPORT_SYMBOL(vfs_fstat);
 extern int ksu_handle_stat(int *dfd, const char __user **filename_user,
 			   int *flags);
 #endif
+
 
 int vfs_fstatat(int dfd, const char __user *filename, struct kstat *stat,
 		int flag)

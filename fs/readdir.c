@@ -13,6 +13,11 @@
 #include <linux/stat.h>
 #include <linux/file.h>
 #include <linux/fs.h>
+
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH)
+#include <linux/susfs_def.h>
+extern bool susfs_is_inode_sus_path(struct inode *inode);
+#endif
 #include <linux/fsnotify.h>
 #include <linux/dirent.h>
 #include <linux/security.h>
@@ -181,6 +186,12 @@ struct getdents_callback {
 	struct linux_dirent __user * previous;
 	int count;
 	int error;
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	/* SUSFS 需要按 inode 判断是否隐藏条目，而 4.4 的 dir_context
+	 * 回调里拿不到 sb，所以在 syscall 入口把 sb 传进来。
+	 */
+	struct super_block *sb;
+#endif
 };
 
 static int filldir(struct dir_context *ctx, const char *name, int namlen,
@@ -199,6 +210,22 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
 	buf->error = -EINVAL;	/* only used if we fail.. */
 	if (reclen > buf->count)
 		return -EINVAL;
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	/* SUSFS: 目录里被隐藏的条目直接跳过，不返回给用户态。
+	 * 返回 0（而不是错误）让 iterate_dir 继续处理后面的条目。
+	 */
+	{
+		struct inode *inode = ilookup(buf->sb, ino);
+
+		if (inode) {
+			bool hide = susfs_is_inode_sus_path(inode);
+
+			iput(inode);
+			if (hide)
+				return 0;
+		}
+	}
+#endif
 	d_ino = ino;
 	if (sizeof(d_ino) < sizeof(ino) && d_ino != ino) {
 		buf->error = -EOVERFLOW;
@@ -249,6 +276,9 @@ SYSCALL_DEFINE3(getdents, unsigned int, fd,
 	if (!f.file)
 		return -EBADF;
 
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	buf.sb = f.file->f_inode->i_sb;
+#endif
 	error = iterate_dir(f.file, &buf.ctx);
 	if (error >= 0)
 		error = buf.error;
@@ -269,6 +299,9 @@ struct getdents_callback64 {
 	struct linux_dirent64 __user * previous;
 	int count;
 	int error;
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	struct super_block *sb;
+#endif
 };
 
 static int filldir64(struct dir_context *ctx, const char *name, int namlen,
@@ -286,6 +319,20 @@ static int filldir64(struct dir_context *ctx, const char *name, int namlen,
 	buf->error = -EINVAL;	/* only used if we fail.. */
 	if (reclen > buf->count)
 		return -EINVAL;
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	/* SUSFS: 同 filldir，隐藏条目直接跳过 */
+	if (buf->sb) {
+		struct inode *inode = ilookup(buf->sb, ino);
+
+		if (inode) {
+			bool hide = susfs_is_inode_sus_path(inode);
+
+			iput(inode);
+			if (hide)
+				return 0;
+		}
+	}
+#endif
 	dirent = buf->previous;
 	if (dirent) {
 		if (__put_user(offset, &dirent->d_off))
@@ -333,6 +380,9 @@ SYSCALL_DEFINE3(getdents64, unsigned int, fd,
 	if (!f.file)
 		return -EBADF;
 
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	buf.sb = f.file->f_inode->i_sb;
+#endif
 	error = iterate_dir(f.file, &buf.ctx);
 	if (error >= 0)
 		error = buf.error;
