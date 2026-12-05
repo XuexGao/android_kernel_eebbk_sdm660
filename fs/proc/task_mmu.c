@@ -22,6 +22,14 @@
 #include <asm/tlbflush.h>
 #include "internal.h"
 
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+/* susfs_def.h 的 inline 需要 current_uid()/thread flag，
+ * 必须放在上面这些头文件之后，否则报 implicit declaration。 */
+#include <linux/sched.h>
+#include <linux/cred.h>
+#include <linux/susfs_def.h>
+#endif
+
 void task_mem(struct seq_file *m, struct mm_struct *mm)
 {
 	unsigned long data, text, lib, swap, ptes, pmds;
@@ -408,6 +416,18 @@ done:
 
 static int show_map(struct seq_file *m, void *v, int is_pid)
 {
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+	/* SUSFS: 被标记为 sus_map 的文件映射不显示在
+	 * /proc/<pid>/maps 里。返回 0 让 seq_file 继续输出后续 vma。
+	 */
+	{
+		struct vm_area_struct *vma = v;
+
+		if (vma->vm_file &&
+		    SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
+			return 0;
+	}
+#endif
 	show_map_vma(m, v, is_pid);
 	m_cache_vma(m, v);
 	return 0;
@@ -708,6 +728,13 @@ static int show_smap(struct seq_file *m, void *v, int is_pid)
 {
 	struct proc_maps_private *priv = m->private;
 	struct vm_area_struct *vma = v;
+
+#ifdef CONFIG_KSU_SUSFS_SUS_MAP
+	/* SUSFS: 同 show_map，sus_map 的文件映射不在 /proc/<pid>/smaps 出现 */
+	if (vma->vm_file &&
+	    SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))
+		return 0;
+#endif
 	struct mem_size_stats mss_stack;
 	struct mem_size_stats *mss;
 	struct mm_walk smaps_walk = {
