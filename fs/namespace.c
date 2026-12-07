@@ -3605,6 +3605,15 @@ struct vfsmount *susfs_get_non_sus_vfsmnt_from_vfsmnt(struct vfsmount *vfsmnt)
 	if (!mnt->mnt.mnt_root || IS_ERR(mnt->mnt.mnt_root)) {
 		mntput(&mnt->mnt);
 		unlock_mount_hash();
+		/* 失败时也要按约定返回「已持有引用」的 vfsmount。
+		 * 参考实现这里直接 return vfsmnt 而不取引用，但调用方
+		 * （vfs_statfs）会对返回值无条件 dput+mntput，于是把
+		 * 调用者自己那份引用释放掉 —— 挂载点引用计数被多减，
+		 * 反复 statfs 后 mnt 会被提前释放，表现为开机阶段卡死或
+		 * 崩溃。这里补上引用，保持「返回即持有」的契约。
+		 */
+		mntget(vfsmnt);
+		dget(vfsmnt->mnt_root);
 		return vfsmnt;
 	}
 	dget(mnt->mnt.mnt_root);
