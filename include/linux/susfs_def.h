@@ -48,11 +48,14 @@
 #define CMD_SUSFS_ADD_SUS_MAP 0x60020
 #define CMD_SUSFS_SET_PRIORITY_UID_FILTER 0x60030
 /* 兼容别名：新版 BakaSU 把这个功能改名为 SUS_PATH_UID_FILTER，
- * 但功能与 v2.4.0 的 PRIORITY_UID_FILTER 是同一个（都是给 sus_path
- * 设置按 uid 范围的过滤位图）。这里保留同一份底层实现，
- * 只补上新名字，避免为一处改名整体升级 SUSFS。
+ * 底层实现与 v2.4.0 的 PRIORITY_UID_FILTER 相同（都是给 sus_path
+ * 设置按 uid 范围的过滤位图），因此下面的函数转发到原实现。
+ *
+ * 命令码必须用上游的 0x55554，不能复用 0x60030 —— 新版 BakaSU 的
+ * dispatch.c 同时保留新旧两个 case，两个 case 同值会报
+ * "duplicate case value" 编译错误。
  */
-#define CMD_SUSFS_SET_SUS_PATH_UID_FILTER 0x60030
+#define CMD_SUSFS_SET_SUS_PATH_UID_FILTER 0x55554
 
 #define SUSFS_MAX_LEN_PATHNAME 256 // 256 should address many paths already unless you are doing some strange experimental stuff, then set your own desired length
 #define SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE 8192 // 8192 is enough I guess

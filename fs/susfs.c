@@ -1611,6 +1611,16 @@ static int susfs_parse_priority_app_names(char *app_str, unsigned long *bits, bo
 	return 0;
 }
 
+/* 兼容别名：新版 BakaSU 用 susfs_parse_sus_path_app_strings 这个名字，
+ * 作用是重新解析已保存的应用包名对应的 uid（安装/卸载后 uid 会变）。
+ * 我们 v2.4.0 的等价实现是 susfs_parse_priority_app_strings，
+ * 两者底层是同一套位图刷新机制，直接转发。
+ */
+void susfs_parse_sus_path_app_strings(void)
+{
+	susfs_parse_priority_app_strings();
+}
+
 /* 兼容别名：新版 BakaSU 用 susfs_set_sus_path_uid_filter 这个名字，
  * 与 v2.4.0 的 susfs_set_priority_uid_filter 是同一功能，直接转发。 */
 void susfs_set_sus_path_uid_filter(void __user **user_info)
