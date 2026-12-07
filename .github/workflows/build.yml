@@ -226,8 +226,11 @@ jobs:
       - name: 编译内核
         run: |
           set -euo pipefail
-          export KBUILD_BUILD_HOST=GitHub-Actions
-          export KBUILD_BUILD_USER="$(echo '${{ github.actor }}' | tr -cd '[:alnum:]' | cut -c1-16)"
+          # 版本串里的编译者信息固定为 XuexGao@localhost。
+          # 之前是从 github.actor 推导，导致 uname -v 里出现
+          # "XuexGao@GitHub-Actions"，且不同触发者名字不同、版本串不稳定。
+          export KBUILD_BUILD_USER=XuexGao
+          export KBUILD_BUILD_HOST=localhost
           make -j"$(nproc)" O=out \
             CC="ccache ${CROSS_COMPILE}gcc" \
             Image.gz-dtb 2>&1 | tee build.log
