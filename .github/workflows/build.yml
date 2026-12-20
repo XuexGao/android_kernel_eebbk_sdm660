@@ -17,16 +17,6 @@ name: Build lineage-19.1 (vanilla / BakaSU+SUSFS)
 
 on:
   workflow_dispatch:
-    inputs:
-      variant:
-        description: '构建哪个变体'
-        required: false
-        type: choice
-        options:
-          - both
-          - vanilla
-          - bakasu
-        default: both
   push:
     branches:
       - lineage-19.1
@@ -52,7 +42,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: ${{ github.event_name == 'workflow_dispatch' && inputs.variant != 'both' && fromJSON(format('["{0}"]', inputs.variant)) || fromJSON('["vanilla","bakasu"]') }}
+        variant:
+          - vanilla
+          - bakasu
     steps:
       - name: Checkout
         uses: actions/checkout@v4
