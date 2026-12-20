@@ -1611,30 +1611,6 @@ static int susfs_parse_priority_app_names(char *app_str, unsigned long *bits, bo
 	return 0;
 }
 
-/* 兼容别名：新版 BakaSU 用 susfs_parse_sus_path_app_strings 这个名字，
- * 作用是重新解析已保存的应用包名对应的 uid（安装/卸载后 uid 会变）。
- * 我们 v2.4.0 的等价实现是 susfs_parse_priority_app_strings，
- * 两者底层是同一套位图刷新机制，直接转发。
- * 被转发的两个函数只在 PRIORITY_UID_FILTER 开启时编译，别名同样加条件，
- * 否则关掉该选项时会链接失败。 */
-#if defined(CONFIG_KSU_SUSFS_SUS_PATH)
-void susfs_parse_sus_path_app_strings(void)
-{
-#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
-	susfs_parse_priority_app_strings();
-#endif
-}
-
-/* 兼容别名：新版 BakaSU 用 susfs_set_sus_path_uid_filter 这个名字，
- * 与 v2.4.0 的 susfs_set_priority_uid_filter 是同一功能，直接转发。 */
-void susfs_set_sus_path_uid_filter(void __user **user_info)
-{
-#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
-	susfs_set_priority_uid_filter(user_info);
-#endif
-}
-#endif // #if defined(CONFIG_KSU_SUSFS_SUS_PATH)
-
 void susfs_set_priority_uid_filter(void __user **user_info) {
 	struct st_susfs_priority_uid_filter *info = NULL;
 	struct susfs_priority_uid_filter_bitmap *new_bitmap = NULL;
@@ -2234,6 +2210,34 @@ static void susfs_run_extra_works(struct work_struct *work) {
 	susfs_run_sus_path_loop();
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 }
+
+/*
+ * 新版 BakaSU（v1.0.0 驱动）调用的两个名字，v2.4.0 的 SUSFS 里对应能力叫
+ * susfs_parse_priority_app_strings / susfs_set_priority_uid_filter。
+ *
+ * 这两个函数定义在 CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER 条件块内，而本内核
+ * 关闭了该选项，所以别名必须定义在条件块之外，否则 vmlinux 链接时
+ * 报 undefined reference（drivers/kernelsu/manager/throne_tracker.c 与
+ * supercall/dispatch.c 都会引用）。开启该选项时转发到真正的实现，
+ * 关闭时是空实现——对上层保持 ABI 可用，功能上等同"无此特性"。
+ */
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+void susfs_parse_sus_path_app_strings(void)
+{
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+	susfs_parse_priority_app_strings();
+#endif
+}
+
+void susfs_set_sus_path_uid_filter(void __user **user_info)
+{
+#ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+	susfs_set_priority_uid_filter(user_info);
+#else
+	(void)user_info;
+#endif
+}
+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 
 /* susfs_init */
 void susfs_init(void) {\
