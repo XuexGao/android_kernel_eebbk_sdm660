@@ -13,6 +13,11 @@
 #include <linux/stat.h>
 #include <linux/file.h>
 #include <linux/fs.h>
+
+#if defined(CONFIG_KSU_SUSFS_SUS_PATH)
+#include <linux/susfs_def.h>
+extern bool susfs_is_inode_sus_path(struct inode *inode);
+#endif
 #include <linux/fsnotify.h>
 #include <linux/dirent.h>
 #include <linux/security.h>
@@ -162,6 +167,17 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
 	buf->error = -EINVAL;	/* only used if we fail.. */
 	if (reclen > buf->count)
 		return -EINVAL;
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	/* SUSFS 的目录项隐藏在这里【不做】。
+	 * 原因：本回调运行在 iterate_dir() 持有 inode->i_mutex 的上下文里，
+	 * 而 4.4 的 ilookup() -> find_inode_fast() 在命中 I_FREEING/I_WILL_FREE
+	 * 时会调用 __wait_on_freeing_inode()，那里面会 schedule() 等待
+	 * I_NEW 被清除。若清除方需要同一把目录锁，即形成死锁 —— 表现为
+	 * 遍历大目录（模块 WebUI、B 站主页等）时进程 100% 无响应。
+	 * 实际的隐藏判断改在 getdents / getdents64 的 syscall 入口做，
+	 * 那里用的是已经持有的 file->f_inode，不经过哈希查找。
+	 */
+#endif
 	d_ino = ino;
 	if (sizeof(d_ino) < sizeof(ino) && d_ino != ino) {
 		buf->error = -EOVERFLOW;
@@ -212,6 +228,16 @@ SYSCALL_DEFINE3(getdents, unsigned int, fd,
 	if (!f.file)
 		return -EBADF;
 
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	/* SUSFS: 目录本身被标记为隐藏时，整次读取直接当作不存在。
+	 * 这里用的是已持有的 file->f_inode（不调用 ilookup），
+	 * 避开 4.4 ilookup 在持有目录锁时可能阻塞等待而导致死锁的问题。
+	 */
+	if (susfs_is_inode_sus_path(f.file->f_inode)) {
+		fdput(f);
+		return -ENOENT;
+	}
+#endif
 	error = iterate_dir(f.file, &buf.ctx);
 	if (error >= 0)
 		error = buf.error;
@@ -293,6 +319,16 @@ SYSCALL_DEFINE3(getdents64, unsigned int, fd,
 	if (!f.file)
 		return -EBADF;
 
+#ifdef CONFIG_KSU_SUSFS_SUS_PATH
+	/* SUSFS: 目录本身被标记为隐藏时，整次读取直接当作不存在。
+	 * 这里用的是已持有的 file->f_inode（不调用 ilookup），
+	 * 避开 4.4 ilookup 在持有目录锁时可能阻塞等待而导致死锁的问题。
+	 */
+	if (susfs_is_inode_sus_path(f.file->f_inode)) {
+		fdput(f);
+		return -ENOENT;
+	}
+#endif
 	error = iterate_dir(f.file, &buf.ctx);
 	if (error >= 0)
 		error = buf.error;

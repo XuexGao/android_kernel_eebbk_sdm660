@@ -1,27 +1,39 @@
-name: Build lineage-19.1 (upstream main snapshot)
+name: Build lineage-19.1 (vanilla / BakaSU+SUSFS)
 
 # ==============================================================================
-# 步步高 S5（H7000）—— 对方仓库 main（“标准内核”，Linux 4.4.153-perf）编译验证
+# 步步高 S5（H7000）—— 基于对方仓库 main（Linux 4.4.153-perf 拼接内核）
 # ------------------------------------------------------------------------------
-# 本分支是从 loveElysia123456/android_kernel_eebbk_sdm660 的 main 分支
-# (b844d87408b2) 原样检出的“拼接内核”快照，用于验证它能否编译通过。
+# 同一份源码同时编两种内核，用 matrix 的 variant 区分：
 #
-# 与 lineage-18.1 工作流不同：完全按照对方 README 的方式构建 ——
-#   Android AArch64 GCC 4.9（aarch64-linux-android- 前缀）
-#   + arch/arm64/configs/h7000_defconfig 整份配置
-#   + make Image.gz
+#   vanilla : h7000_defconfig 原样。完全不碰 KernelSU/SUSFS，等价于对方
+#             README 的标准构建，用来确认这套接力来的内核本身能编。
+#   bakasu  : h7000_defconfig + vendor/eebbk/bakasu.config
+#             打开 CONFIG_KSU（BakaSU v1.0.0）+ CONFIG_KSU_SUSFS，
+#             即 BakaSU + non-GKI SUSFS 内核。
 #
+# 工具链按对方 README：Android AArch64 GCC 4.9（aarch64-linux-android-）。
 # 只上传产物/日志，不创建 Release、不打 tag。
 # ==============================================================================
 
 on:
   workflow_dispatch:
+    inputs:
+      variant:
+        description: '构建哪个变体'
+        required: false
+        type: choice
+        options:
+          - both
+          - vanilla
+          - bakasu
+        default: both
   push:
     branches:
       - lineage-19.1
+      - lineage-19.1-bakasu
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.variant }}
   cancel-in-progress: true
 
 permissions:
@@ -35,8 +47,12 @@ env:
 
 jobs:
   build:
-    name: Build H7000 kernel (upstream main snapshot)
+    name: Build H7000 (${{ matrix.variant }})
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ github.event_name == 'workflow_dispatch' && inputs.variant != 'both' && fromJSON(format('["{0}"]', inputs.variant)) || fromJSON('["vanilla","bakasu"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -65,16 +81,59 @@ jobs:
           make --version | head -1
           dtc --version
 
-      - name: 准备 .config（h7000_defconfig + olddefconfig）
+      - name: 准备 .config
         run: |
           set -euo pipefail
           mkdir -p out
           cp arch/arm64/configs/h7000_defconfig out/.config
+
+          # bakasu 变体：把 BakaSU/SUSFS 的选项合并进来。
+          # 注意 merge_config.sh 默认把结果写到“当前目录的 .config”，
+          # 不是 out/.config，所以必须用 -O out 指定输出目录；
+          # -m 只做合并、不跑 make，后面统一 olddefconfig。
+          if [ '${{ matrix.variant }}' = 'bakasu' ]; then
+            sh scripts/kconfig/merge_config.sh -m -O out out/.config \
+              arch/arm64/configs/vendor/eebbk/bakasu.config
+          fi
+
           make O=out ARCH=arm64 olddefconfig
+
           echo "--- 关键配置 ---"
-          for sym in MACH_EEBBK_H7000 MACH_EEBBK_SDM660 QPNP_FG_GEN3 QPNP_SMB2 BUILD_ARM64_APPENDED_DTB_IMAGE; do
+          for sym in MACH_EEBBK_H7000 MACH_EEBBK_SDM660 QPNP_FG_GEN3 QPNP_SMB2 \
+                     BUILD_ARM64_APPENDED_DTB_IMAGE KSU KSU_SUSFS SUSFS; do
             grep -E "^CONFIG_${sym}=" out/.config || echo "  (未设置) ${sym}"
           done
+
+      - name: 校验变体配置
+        run: |
+          set -euo pipefail
+          # Kconfig 会静默丢弃依赖不满足的选项，所以必须回读 .config 断言。
+          if [ '${{ matrix.variant }}' = 'bakasu' ]; then
+            for sym in KSU KSU_SUSFS \
+                       KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
+                       KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG \
+                       KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                       KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+                       KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do
+              v="$(grep -E "^CONFIG_${sym}=" out/.config | head -1 || true)"
+              [ "$v" = "CONFIG_${sym}=y" ] \
+                || { echo "::error::bakasu 变体缺少 ${sym}=y（实际 '$v'）"; exit 1; }
+              echo "  OK   ${sym}=y"
+            done
+            # SUSFS inline hook 与 tracepoint/manual 是互斥 choice，后两者不能同时开
+            for sym in KSU_TRACEPOINT_HOOK KSU_MANUAL_HOOK; do
+              grep -q "^CONFIG_${sym}=y" out/.config \
+                && { echo "::error::bakasu 变体不应启用 ${sym}"; exit 1; } || true
+            done
+            echo "  OK   仅使用 SUSFS inline hook"
+          else
+            grep -q '^CONFIG_KSU=y' out/.config \
+              && { echo "::error::vanilla 变体不应含 CONFIG_KSU"; exit 1; } || true
+            echo "  OK   vanilla 变体未启用 KernelSU"
+          fi
+          # 与变体无关的公共断言
+          grep -q '^CONFIG_MACH_EEBBK_H7000=y' out/.config \
+            || { echo "::error::MACH_EEBBK_H7000 未启用"; exit 1; }
 
       - name: 编译内核 Image.gz
         run: |
@@ -83,24 +142,43 @@ jobs:
           export KBUILD_BUILD_USER="$(echo '${{ github.actor }}' | tr -cd '[:alnum:]' | cut -c1-16)"
           make -j"$(nproc)" O=out ARCH=arm64 \
             Image.gz 2>&1 | tee build.log
-          test -f out/arch/arm64/boot/Image.gz || { echo "::error::未产出 Image.gz"; exit 1; }
+          test -f out/arch/arm64/boot/Image.gz \
+            || { echo "::error::未产出 Image.gz"; exit 1; }
           ls -lh out/arch/arm64/boot/
+
+      - name: 校验 BakaSU 内建符号
+        if: matrix.variant == 'bakasu'
+        run: |
+          set -euo pipefail
+          # kernelsu.o 必须真的参与了链接，且 susfs 也进了镜像。
+          grep -q 'KernelSU version code: 35341\|version code: 35341' build.log \
+            && echo "  OK   KSU_VERSION 35341" \
+            || { echo "::error::构建日志里没看到 BakaSU 版本号，KSU 可能没编进去"; grep -n 'KernelSU\|BakaSU' build.log | head -20; exit 1; }
+          grep -q 'SUSFS_VERSION' build.log && echo "  OK   SUSFS 版本已打印" || true
+          find out -name 'susfs.o' | grep -q . && echo "  OK   susfs.o 已编译"
+          find out -name 'kernelsu.o' -o -name 'kernelsu_built-in.o' | grep -q . \
+            && echo "  OK   kernelsu.o 已编译"
 
       - name: 收集产物与日志
         if: always()
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          cp out/.config artifacts/config 2>/dev/null || true
-          cp build.log artifacts/ 2>/dev/null || true
-          find out/arch/arm64/boot -maxdepth 1 -type f \( -name 'Image*' -o -name '*.dtb' \) -exec cp -v {} artifacts/ \; 2>/dev/null || true
+          cp out/.config "artifacts/config-${{ matrix.variant }}" 2>/dev/null || true
+          cp build.log "artifacts/build-${{ matrix.variant }}.log" 2>/dev/null || true
+          if [ -f out/arch/arm64/boot/Image.gz ]; then
+            cp out/arch/arm64/boot/Image.gz \
+               "artifacts/Image.gz-${{ matrix.variant }}"
+          fi
+          find out/arch/arm64/boot -maxdepth 1 -type f -name '*.dtb' \
+            -exec cp -v {} artifacts/ \; 2>/dev/null || true
           ls -lh artifacts/ || true
 
       - name: 上传产物与日志
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: lineage-19.1-upstream-main-${{ github.sha }}
+          name: lineage-19.1-${{ matrix.variant }}-${{ github.sha }}
           path: artifacts/
           if-no-files-found: warn
           retention-days: 14

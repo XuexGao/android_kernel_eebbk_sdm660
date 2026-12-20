@@ -15,6 +15,14 @@
 #include <linux/module.h>
 #include <linux/init.h>
 #include <linux/seq_file.h>
+#ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+/* susfs_def.h 里的 inline 函数用到 current_uid()/test_thread_flag() 等，
+ * 必须先包含 sched.h 与 cred.h，否则会报 implicit declaration。
+ */
+#include <linux/sched.h>
+#include <linux/cred.h>
+#include <linux/susfs_def.h>
+#endif
 #include <linux/fs.h>
 #include <linux/kdb.h>
 #include <linux/err.h>
@@ -545,8 +553,39 @@ static int s_show(struct seq_file *m, void *p)
 		seq_printf(m, "%pK %c %s\t[%s]\n", (void *)iter->value,
 			   type, iter->name, iter->module_name);
 	} else
+
+#ifndef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
 		seq_printf(m, "%pK %c %s\n", (void *)iter->value,
 			   iter->type, iter->name);
+#else
+	{
+		/* SUSFS：把 ksu/susfs 相关符号从 /proc/kallsyms 里隐掉。
+		 * 这是 CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS 的实际生效点 ——
+		 * 只开配置不打这个钩子，符号仍然可见，等于静默失效。
+		 */
+		if (susfs_starts_with(iter->name, "ksu_") ||
+		    susfs_starts_with(iter->name, "__ksu_") ||
+		    susfs_starts_with(iter->name, "susfs_") ||
+		    susfs_starts_with(iter->name, "ksud") ||
+		    susfs_starts_with(iter->name, "is_ksu_") ||
+		    susfs_starts_with(iter->name, "is_manager_") ||
+		    susfs_starts_with(iter->name, "escape_to_") ||
+		    susfs_starts_with(iter->name, "setup_selinux") ||
+		    susfs_starts_with(iter->name, "track_throne") ||
+		    susfs_starts_with(iter->name, "on_post_fs_data") ||
+		    susfs_starts_with(iter->name, "try_umount") ||
+		    susfs_starts_with(iter->name, "kernelsu") ||
+		    susfs_starts_with(iter->name, "__initcall__kmod_kernelsu") ||
+		    susfs_starts_with(iter->name, "apply_kernelsu") ||
+		    susfs_starts_with(iter->name, "handle_sepolicy") ||
+		    susfs_starts_with(iter->name, "getenforce") ||
+		    susfs_starts_with(iter->name, "setenforce") ||
+		    susfs_starts_with(iter->name, "is_zygote"))
+			return 0;
+		seq_printf(m, "%pK %c %s\n", (void *)iter->value,
+			   iter->type, iter->name);
+	}
+#endif
 	return 0;
 }
 
