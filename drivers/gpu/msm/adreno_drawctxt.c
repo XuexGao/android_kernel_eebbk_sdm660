@@ -1,5 +1,4 @@
-/* Copyright (c) 2002,2007-2017,2020, The Linux Foundation. All rights reserved.
- * Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+/* Copyright (c) 2002,2007-2017, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -474,12 +473,11 @@ void adreno_drawctxt_detach(struct kgsl_context *context)
 	drawctxt = ADRENO_CONTEXT(context);
 	rb = drawctxt->rb;
 
-	spin_lock(&drawctxt->lock);
-
 	spin_lock(&adreno_dev->active_list_lock);
 	list_del_init(&drawctxt->active_node);
 	spin_unlock(&adreno_dev->active_list_lock);
 
+	spin_lock(&drawctxt->lock);
 	count = drawctxt_detach_drawobjs(drawctxt, list);
 	spin_unlock(&drawctxt->lock);
 
@@ -610,6 +608,8 @@ int adreno_drawctxt_switch(struct adreno_device *adreno_dev,
 	if (drawctxt != NULL && kgsl_context_detached(&drawctxt->base))
 		return -ENOENT;
 
+	trace_adreno_drawctxt_switch(rb, drawctxt);
+
 	/* Get a refcount to the new instance */
 	if (drawctxt) {
 		if (!_kgsl_context_get(&drawctxt->base))
@@ -622,7 +622,7 @@ int adreno_drawctxt_switch(struct adreno_device *adreno_dev,
 	}
 	ret = adreno_ringbuffer_set_pt_ctx(rb, new_pt, drawctxt, flags);
 	if (ret)
-		goto err;
+		return ret;
 
 	if (rb->drawctxt_active) {
 		/* Wait for the timestamp to expire */
@@ -633,13 +633,6 @@ int adreno_drawctxt_switch(struct adreno_device *adreno_dev,
 		}
 	}
 
-	trace_adreno_drawctxt_switch(rb, drawctxt);
-
 	rb->drawctxt_active = drawctxt;
-
 	return 0;
-err:
-	if (drawctxt)
-		kgsl_context_put(&drawctxt->base);
-	return ret;
 }

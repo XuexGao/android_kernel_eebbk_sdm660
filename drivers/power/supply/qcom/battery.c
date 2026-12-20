@@ -1,4 +1,4 @@
-/* Copyright (c) 2017,2019 The Linux Foundation. All rights reserved.
+/* Copyright (c) 2017 The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -26,6 +26,9 @@
 #include <linux/pm_wakeup.h>
 #include <linux/slab.h>
 #include <linux/pmic-voter.h>
+#include "h7000_chg_diag.h"
+
+static struct h7000_diag_table h7000_diag_pl_tbl;
 
 #define DRV_MAJOR_VERSION	1
 #define DRV_MINOR_VERSION	0
@@ -513,6 +516,13 @@ static int pl_fcc_vote_callback(struct votable *votable, void *data,
 				pval.intval ? "enabled" : "disabled");
 	}
 
+	h7000_diag_log(&h7000_diag_pl_tbl, chip,
+		H7000_DIAG_SRC_BATTERY_VOTER, H7000_DIAG_PROP_FCC,
+		h7000_diag_last_request(&h7000_diag_pl_tbl, chip,
+			H7000_DIAG_SRC_BATTERY_VOTER, H7000_DIAG_PROP_FCC),
+		total_fcc_ua, true, H7000_DIAG_NA, H7000_DIAG_NA,
+		"fcc_vote_request", false);
+
 	if (chip->fcc_step_update)
 		cancel_delayed_work_sync(&chip->fcc_step_update_work);
 
@@ -810,6 +820,13 @@ static int pl_fv_vote_callback(struct votable *votable, void *data,
 
 	if (!chip->main_psy)
 		return 0;
+
+	h7000_diag_log(&h7000_diag_pl_tbl, chip,
+		H7000_DIAG_SRC_BATTERY_VOTER, H7000_DIAG_PROP_FV,
+		h7000_diag_last_request(&h7000_diag_pl_tbl, chip,
+			H7000_DIAG_SRC_BATTERY_VOTER, H7000_DIAG_PROP_FV),
+		fv_uv, true, H7000_DIAG_NA, H7000_DIAG_NA,
+		"fv_vote_request", false);
 
 	pval.intval = fv_uv;
 
@@ -1345,12 +1362,6 @@ int qcom_batt_init(void)
 	if (!chip->pl_ws)
 		goto cleanup;
 
-	INIT_DELAYED_WORK(&chip->status_change_work, status_change_work);
-	INIT_DELAYED_WORK(&chip->pl_taper_work, pl_taper_work);
-	INIT_WORK(&chip->pl_disable_forever_work, pl_disable_forever_work);
-	INIT_DELAYED_WORK(&chip->pl_awake_work, pl_awake_work);
-	INIT_DELAYED_WORK(&chip->fcc_step_update_work, fcc_step_update_work);
-
 	chip->fcc_votable = create_votable("FCC", VOTE_MIN,
 					pl_fcc_vote_callback,
 					chip);
@@ -1359,7 +1370,7 @@ int qcom_batt_init(void)
 		goto release_wakeup_source;
 	}
 
-	chip->fv_votable = create_votable("FV", VOTE_MIN,
+	chip->fv_votable = create_votable("FV", VOTE_MAX,
 					pl_fv_vote_callback,
 					chip);
 	if (IS_ERR(chip->fv_votable)) {
@@ -1404,6 +1415,12 @@ int qcom_batt_init(void)
 	}
 
 	vote(chip->pl_disable_votable, PL_INDIRECT_VOTER, true, 0);
+
+	INIT_DELAYED_WORK(&chip->status_change_work, status_change_work);
+	INIT_DELAYED_WORK(&chip->pl_taper_work, pl_taper_work);
+	INIT_WORK(&chip->pl_disable_forever_work, pl_disable_forever_work);
+	INIT_DELAYED_WORK(&chip->pl_awake_work, pl_awake_work);
+	INIT_DELAYED_WORK(&chip->fcc_step_update_work, fcc_step_update_work);
 
 	rc = pl_register_notifier(chip);
 	if (rc < 0) {

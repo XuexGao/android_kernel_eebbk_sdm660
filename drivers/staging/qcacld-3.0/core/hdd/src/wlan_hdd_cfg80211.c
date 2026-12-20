@@ -18337,7 +18337,15 @@ static int wlan_hdd_cfg80211_set_privacy(hdd_adapter_t *pAdapter,
 	pWextState->wpaVersion = IW_AUTH_WPA_VERSION_DISABLED;
 
 	if (req->crypto.wpa_versions) {
+/* WPA3 支持由构建配置显式控制；本内核 cfg80211 未验证 WPA3（默认关闭） */
+#ifndef WLAN_HDD_CFG80211_WPA3_SUPPORT
+#define WLAN_HDD_CFG80211_WPA3_SUPPORT 0
+#endif
+#if WLAN_HDD_CFG80211_WPA3_SUPPORT
 		if (req->crypto.wpa_versions & (NL80211_WPA_VERSION_2 | NL80211_WPA_VERSION_3))
+#else
+		if (req->crypto.wpa_versions & NL80211_WPA_VERSION_2)
+#endif
 			pWextState->wpaVersion = IW_AUTH_WPA_VERSION_WPA2;
 		else if (req->crypto.wpa_versions & NL80211_WPA_VERSION_1)
 			pWextState->wpaVersion = IW_AUTH_WPA_VERSION_WPA;
@@ -19093,7 +19101,7 @@ static void hdd_print_netdev_txq_status(struct net_device *dev)
 	}
 }
 #else
-#define hdd_print_netdev_txq_status(dev) do { } while (0)
+#define hdd_print_netdev_txq_status(dev) (0)
 #endif
 
 /**

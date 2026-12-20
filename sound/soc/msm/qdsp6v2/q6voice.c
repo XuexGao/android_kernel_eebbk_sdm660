@@ -1,5 +1,5 @@
-/*  Copyright (c) 2012-2018, 2020, The Linux Foundation. All rights reserved.
- *  Copyright (c) 2024 Qualcomm Innovation Center, Inc. All rights reserved.
+/*  Copyright (c) 2012-2018, The Linux Foundation. All rights reserved.
+ *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
  * only version 2 as published by the Free Software Foundation.
@@ -2542,13 +2542,6 @@ static int voice_send_cvs_register_cal_cmd(struct voice_data *v)
 		pr_err("%s: Voice_get_cal failed for cal %d!\n",
 			__func__, CVS_VOCSTRM_CAL);
 
-		goto unlock;
-	}
-
-	if (col_data->cal_data.size > MAX_COL_INFO_SIZE) {
-		pr_err("%s: Invalid cal data size %zu!\n",
-				__func__, col_data->cal_data.size);
-		ret = -EINVAL;
 		goto unlock;
 	}
 
@@ -5904,7 +5897,6 @@ int voc_set_device_config(uint32_t session_id, uint8_t path_dir,
 		break;
 	default:
 		pr_err("%s: Invalid path_dir %d\n", __func__, path_dir);
-		mutex_unlock(&v->lock);
 		return -EINVAL;
 	}
 
@@ -6406,7 +6398,7 @@ void voc_config_vocoder(uint32_t media_type,
 
 static int32_t qdsp_mvm_callback(struct apr_client_data *data, void *priv)
 {
-	uint32_t *ptr = NULL, min_payload_size = 0;
+	uint32_t *ptr = NULL;
 	struct common_data *c = NULL;
 	struct voice_data *v = NULL;
 	int i = 0;
@@ -6476,7 +6468,7 @@ static int32_t qdsp_mvm_callback(struct apr_client_data *data, void *priv)
 	}
 
 	if (data->opcode == APR_BASIC_RSP_RESULT) {
-		if (data->payload_size >= sizeof(ptr[0]) * 2) {
+		if (data->payload_size) {
 			ptr = data->payload;
 
 			pr_debug("%x %x\n", ptr[0], ptr[1]);
@@ -6542,12 +6534,6 @@ static int32_t qdsp_mvm_callback(struct apr_client_data *data, void *priv)
 		}
 	} else if (data->opcode == VSS_IMEMORY_RSP_MAP) {
 		pr_debug("%s, Revd VSS_IMEMORY_RSP_MAP response\n", __func__);
-
-		if (data->payload_size < sizeof(ptr[0])) {
-			pr_err("%s: payload has invalid size[%d]\n", __func__,
-			       data->payload_size);
-			return -EINVAL;
-		}
 
 		if (data->payload_size && data->token == VOIP_MEM_MAP_TOKEN) {
 			ptr = data->payload;
@@ -6616,15 +6602,10 @@ static int32_t qdsp_mvm_callback(struct apr_client_data *data, void *priv)
 		pr_debug("%s: Received VSS_IVERSION_RSP_GET\n", __func__);
 
 		if (data->payload_size) {
-			min_payload_size = (data->payload_size >
-					    CVD_VERSION_STRING_MAX_SIZE)
-					    ? CVD_VERSION_STRING_MAX_SIZE :
-					    data->payload_size;
 			version_rsp =
 				(struct vss_iversion_rsp_get_t *)data->payload;
 			memcpy(common.cvd_version, version_rsp->version,
-			       min_payload_size);
-			common.cvd_version[min_payload_size - 1] = '\0';
+			       CVD_VERSION_STRING_MAX_SIZE);
 			pr_debug("%s: CVD Version = %s\n",
 				 __func__, common.cvd_version);
 
@@ -6771,7 +6752,7 @@ static int32_t qdsp_cvs_callback(struct apr_client_data *data, void *priv)
 			 VSS_ISTREAM_EVT_OOB_NOTIFY_ENC_BUFFER_READY) {
 		int ret = 0;
 		u16 cvs_handle;
-		uint32_t *cvs_voc_pkt, tot_buf_sz;
+		uint32_t *cvs_voc_pkt;
 		struct cvs_enc_buffer_consumed_cmd send_enc_buf_consumed_cmd;
 		void *apr_cvs;
 
@@ -6800,18 +6781,7 @@ static int32_t qdsp_cvs_callback(struct apr_client_data *data, void *priv)
 			VSS_ISTREAM_EVT_OOB_NOTIFY_ENC_BUFFER_CONSUMED;
 
 		cvs_voc_pkt = v->shmem_info.sh_buf.buf[1].data;
-
-		if (__builtin_add_overflow(cvs_voc_pkt[2],
-				3 * sizeof(uint32_t), &tot_buf_sz)) {
-			pr_err("%s: integer overflow detected\n", __func__);
-			return -EINVAL;
-		}
-
 		if (cvs_voc_pkt != NULL &&  common.mvs_info.ul_cb != NULL) {
-			if (v->shmem_info.sh_buf.buf[1].size < tot_buf_sz) {
-				pr_err("%s: invalid voc pkt size\n", __func__);
-				return -EINVAL;
-			}
 			/* cvs_voc_pkt[0] contains tx timestamp */
 			common.mvs_info.ul_cb((uint8_t *)&cvs_voc_pkt[3],
 					      cvs_voc_pkt[2],
@@ -6982,7 +6952,7 @@ static int32_t qdsp_cvp_callback(struct apr_client_data *data, void *priv)
 	}
 
 	if (data->opcode == APR_BASIC_RSP_RESULT) {
-		if (data->payload_size >= (2 * sizeof(uint32_t))) {
+		if (data->payload_size) {
 			ptr = data->payload;
 
 			pr_debug("%x %x\n", ptr[0], ptr[1]);
@@ -7125,8 +7095,8 @@ static int32_t qdsp_cvp_callback(struct apr_client_data *data, void *priv)
 				break;
 			}
 		}
-	} else if ((data->opcode == VSS_ICOMMON_RSP_GET_PARAM) ||
-		   (data->opcode == VSS_ICOMMON_RSP_GET_PARAM_V3)) {
+	} else if (data->opcode == VSS_ICOMMON_RSP_GET_PARAM ||
+		   VSS_ICOMMON_RSP_GET_PARAM_V3) {
 		pr_debug("%s: VSS_ICOMMON_RSP_GET_PARAM\n", __func__);
 		ptr = data->payload;
 		if (ptr[0] != 0) {

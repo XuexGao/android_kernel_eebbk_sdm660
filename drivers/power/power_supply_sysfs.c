@@ -18,6 +18,10 @@
 #include <linux/stat.h>
 
 #include "power_supply.h"
+#include "supply/qcom/h7000_chg_diag.h"
+#include <linux/string.h>
+
+static struct h7000_diag_table h7000_diag_store_tbl;
 
 /*
  * This is because the name "current" breaks the device attr macro.
@@ -151,6 +155,24 @@ static ssize_t power_supply_store_property(struct device *dev,
 		return ret;
 
 	value.intval = long_val;
+
+	/* Direct userspace sysfs request marker for battery FV/FCC only. */
+	if (psy->desc && psy->desc->name &&
+			!strcmp(psy->desc->name, "battery") &&
+			(off == POWER_SUPPLY_PROP_VOLTAGE_MAX ||
+			 off == POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX)) {
+		union power_supply_propval oldv = {0, };
+		int old_value = H7000_DIAG_NA;
+		int diag_prop = (off == POWER_SUPPLY_PROP_VOLTAGE_MAX) ?
+				H7000_DIAG_PROP_FV : H7000_DIAG_PROP_FCC;
+
+		if (power_supply_get_property(psy, off, &oldv) == 0)
+			old_value = oldv.intval;
+		h7000_diag_log(&h7000_diag_store_tbl, psy,
+			H7000_DIAG_SRC_SYSFS_STORE, diag_prop,
+			old_value, (int)long_val, true, H7000_DIAG_NA,
+			H7000_DIAG_NA, "sysfs_direct_user", false);
+	}
 
 	ret = power_supply_set_property(psy, off, &value);
 	if (ret < 0)
@@ -306,16 +328,6 @@ static struct device_attribute power_supply_attrs[] = {
 	POWER_SUPPLY_ATTR(pd_voltage_min),
 	POWER_SUPPLY_ATTR(sdp_current_max),
 	POWER_SUPPLY_ATTR(fcc_stepper_enable),
-	POWER_SUPPLY_ATTR(ignore_false_negative_isense),
-	POWER_SUPPLY_ATTR(battery_info),
-	POWER_SUPPLY_ATTR(battery_info_id),
-	POWER_SUPPLY_ATTR(enable_jeita_detection),
-	POWER_SUPPLY_ATTR(allow_hvdcp3),
-	POWER_SUPPLY_ATTR(max_pulse_allowed),
-	POWER_SUPPLY_ATTR(parallel_batfet_mode),
-	POWER_SUPPLY_ATTR(parallel_fcc_max),
-	POWER_SUPPLY_ATTR(min_icl),
-	POWER_SUPPLY_ATTR(fg_reset_clock),
 	/* Local extensions of type int64_t */
 	POWER_SUPPLY_ATTR(charge_counter_ext),
 	/* Properties of type `const char *' */
@@ -399,10 +411,14 @@ int power_supply_uevent(struct device *dev, struct kobj_uevent_env *env)
 	char *prop_buf;
 	char *attrname;
 
+	dev_dbg(dev, "uevent\n");
+
 	if (!psy || !psy->desc) {
 		dev_dbg(dev, "No power supply yet\n");
 		return ret;
 	}
+
+	dev_dbg(dev, "POWER_SUPPLY_NAME=%s\n", psy->desc->name);
 
 	ret = add_uevent_var(env, "POWER_SUPPLY_NAME=%s", psy->desc->name);
 	if (ret)
@@ -438,6 +454,8 @@ int power_supply_uevent(struct device *dev, struct kobj_uevent_env *env)
 			ret = -ENOMEM;
 			goto out;
 		}
+
+		dev_dbg(dev, "prop %s=%s\n", attrname, prop_buf);
 
 		ret = add_uevent_var(env, "POWER_SUPPLY_%s=%s", attrname, prop_buf);
 		kfree(attrname);

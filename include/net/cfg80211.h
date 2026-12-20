@@ -24,18 +24,6 @@
 #include <linux/net.h>
 #include <net/regulatory.h>
 
-/* Indicate backport support for external authentication*/
-#define CFG80211_EXTERNAL_AUTH_SUPPORT 1
-
-/* Indicate backport support for external authentication in AP mode */
-#define CFG80211_EXTERNAL_AUTH_AP_SUPPORT 1
-
-/* Indicate backport support for DH IE creation/update*/
-#define CFG80211_EXTERNAL_DH_UPDATE_SUPPORT 1
-
-/* Indicate backport support for supported AKM advertisement per interface*/
-#define CFG80211_IFTYPE_AKM_SUITES_SUPPORT 1
-
 /**
  * DOC: Introduction
  *
@@ -100,6 +88,26 @@ struct wiphy;
 /*
  * wireless hardware capability structures
  */
+
+/**
+ * enum ieee80211_band - supported frequency bands
+ *
+ * The bands are assigned this way because the supported
+ * bitrates differ in these bands.
+ *
+ * @IEEE80211_BAND_2GHZ: 2.4GHz ISM band
+ * @IEEE80211_BAND_5GHZ: around 5GHz band (4.9-5.7)
+ * @IEEE80211_BAND_60GHZ: around 60 GHz band (58.32 - 64.80 GHz)
+ * @IEEE80211_NUM_BANDS: number of defined bands
+ */
+enum ieee80211_band {
+	IEEE80211_BAND_2GHZ = NL80211_BAND_2GHZ,
+	IEEE80211_BAND_5GHZ = NL80211_BAND_5GHZ,
+	IEEE80211_BAND_60GHZ = NL80211_BAND_60GHZ,
+
+	/* keep last */
+	IEEE80211_NUM_BANDS
+};
 
 /**
  * enum ieee80211_channel_flags - channel flags
@@ -181,7 +189,7 @@ enum ieee80211_channel_flags {
  * @dfs_cac_ms: DFS CAC time in milliseconds, this is valid for DFS channels.
  */
 struct ieee80211_channel {
-	enum nl80211_band band;
+	enum ieee80211_band band;
 	u16 center_freq;
 	u16 hw_value;
 	u32 flags;
@@ -338,7 +346,7 @@ struct ieee80211_sta_vht_cap {
 struct ieee80211_supported_band {
 	struct ieee80211_channel *channels;
 	struct ieee80211_rate *bitrates;
-	enum nl80211_band band;
+	enum ieee80211_band band;
 	int n_channels;
 	int n_bitrates;
 	struct ieee80211_sta_ht_cap ht_cap;
@@ -713,18 +721,7 @@ struct cfg80211_bitrate_mask {
 		u8 ht_mcs[IEEE80211_HT_MCS_MASK_LEN];
 		u16 vht_mcs[NL80211_VHT_NSS_MAX];
 		enum nl80211_txrate_gi gi;
-	} control[NUM_NL80211_BANDS];
-};
-
-/**
- * enum cfg80211_ap_settings_flags - AP settings flags
- *
- * Used by cfg80211_ap_settings
- *
- * @AP_SETTINGS_EXTERNAL_AUTH_SUPPORT: AP supports external authentication
- */
-enum cfg80211_ap_settings_flags {
-	AP_SETTINGS_EXTERNAL_AUTH_SUPPORT = BIT(0),
+	} control[IEEE80211_NUM_BANDS];
 };
 
 /**
@@ -752,7 +749,6 @@ enum cfg80211_ap_settings_flags {
  * @pbss: If set, start as a PCP instead of AP. Relevant for DMG
  *	networks.
  * @beacon_rate: bitrate to be used for beacons
- * @flags: flags, as defined in enum cfg80211_ap_settings_flags
  */
 struct cfg80211_ap_settings {
 	struct cfg80211_chan_def chandef;
@@ -773,7 +769,6 @@ struct cfg80211_ap_settings {
 	const struct cfg80211_acl_data *acl;
 	bool pbss;
 	struct cfg80211_bitrate_mask beacon_rate;
-	u32 flags;
 };
 
 /**
@@ -1434,7 +1429,7 @@ struct mesh_setup {
 	bool user_mpm;
 	u8 dtim_period;
 	u16 beacon_interval;
-	int mcast_rate[NUM_NL80211_BANDS];
+	int mcast_rate[IEEE80211_NUM_BANDS];
 	u32 basic_rates;
 	struct cfg80211_bitrate_mask beacon_rate;
 };
@@ -1533,7 +1528,7 @@ struct cfg80211_scan_request {
 	size_t ie_len;
 	u32 flags;
 
-	u32 rates[NUM_NL80211_BANDS];
+	u32 rates[IEEE80211_NUM_BANDS];
 
 	struct wireless_dev *wdev;
 
@@ -1822,16 +1817,11 @@ struct cfg80211_auth_request {
  * @ASSOC_REQ_DISABLE_HT:  Disable HT (802.11n)
  * @ASSOC_REQ_DISABLE_VHT:  Disable VHT
  * @ASSOC_REQ_USE_RRM: Declare RRM capability in this association
- * @CONNECT_REQ_EXTERNAL_AUTH_SUPPORT: User space indicates external
- *	authentication capability. Drivers can offload authentication to
- *	userspace if this flag is set. Only applicable for cfg80211_connect()
- *	request (connect callback).
  */
 enum cfg80211_assoc_req_flags {
-	ASSOC_REQ_DISABLE_HT			= BIT(0),
-	ASSOC_REQ_DISABLE_VHT			= BIT(1),
-	ASSOC_REQ_USE_RRM			= BIT(2),
-	CONNECT_REQ_EXTERNAL_AUTH_SUPPORT	= BIT(3),
+	ASSOC_REQ_DISABLE_HT		= BIT(0),
+	ASSOC_REQ_DISABLE_VHT		= BIT(1),
+	ASSOC_REQ_USE_RRM		= BIT(2),
 };
 
 /**
@@ -1961,7 +1951,7 @@ struct cfg80211_ibss_params {
 	bool privacy;
 	bool control_port;
 	bool userspace_handles_dfs;
-	int mcast_rate[NUM_NL80211_BANDS];
+	int mcast_rate[IEEE80211_NUM_BANDS];
 	struct ieee80211_ht_cap ht_capa;
 	struct ieee80211_ht_cap ht_capa_mask;
 };
@@ -1977,7 +1967,7 @@ struct cfg80211_ibss_params {
 struct cfg80211_bss_selection {
 	enum nl80211_bss_select_attr behaviour;
 	union {
-		enum nl80211_band band_pref;
+		enum ieee80211_band band_pref;
 		struct cfg80211_bss_select_adjust adjust;
 	} param;
 };
@@ -2401,61 +2391,6 @@ struct cfg80211_qos_map {
 };
 
 /**
- * struct cfg80211_external_auth_params - Trigger External authentication.
- *
- * Commonly used across the external auth request and event interfaces.
- *
- * @action: action type / trigger for external authentication. Only significant
- *	for the authentication request event interface (driver to user space).
- * @bssid: BSSID of the peer with which the authentication has
- *	to happen. Used by both the authentication request event and
- *	authentication response command interface.
- * @ssid: SSID of the AP.  Used by both the authentication request event and
- *	authentication response command interface.
- * @key_mgmt_suite: AKM suite of the respective authentication. Used by the
- *	authentication request event interface.
- * @status: status code, %WLAN_STATUS_SUCCESS for successful authentication,
- *	use %WLAN_STATUS_UNSPECIFIED_FAILURE if user space cannot give you
- *	the real status code for failures. Used only for the authentication
- *	response command interface (user space to driver).
- * @pmkid: The identifier to refer a PMKSA.
- */
-struct cfg80211_external_auth_params {
-	enum nl80211_external_auth_action action;
-	u8 bssid[ETH_ALEN] __aligned(2);
-	struct cfg80211_ssid ssid;
-	unsigned int key_mgmt_suite;
-	u16 status;
-	const u8 *pmkid;
-};
-
-/**
- * struct cfg80211_update_owe_info - OWE Information
- *
- * This structure provides information needed for the drivers to offload OWE
- * (Opportunistic Wireless Encryption) processing to the user space.
- *
- * Commonly used across update_owe_info request and event interfaces.
- *
- * @peer: MAC address of the peer device for which the OWE processing
- *	has to be done.
- * @status: status code, %WLAN_STATUS_SUCCESS for successful OWE info
- *	processing, use %WLAN_STATUS_UNSPECIFIED_FAILURE if user space
- *	cannot give you the real status code for failures. Used only for
- *	OWE update request command interface (user space to driver).
- * @ie: IEs obtained from the peer or constructed by the user space. These are
- *	the IEs of the remote peer in the event from the host driver and
- *	the constructed IEs by the user space in the request interface.
- * @ie_len: Length of IEs in octets.
- */
-struct cfg80211_update_owe_info {
-	u8 peer[ETH_ALEN] __aligned(2);
-	u16 status;
-	const u8 *ie;
-	size_t ie_len;
-};
-
-/**
  * struct cfg80211_ops - backend description for wireless configuration
  *
  * This struct is registered by fullmac card drivers and/or wireless stacks
@@ -2750,13 +2685,6 @@ struct cfg80211_update_owe_info {
  *	and returning to the base channel for communication with the AP.
  * @tdls_cancel_channel_switch: Stop channel-switching with a TDLS peer. Both
  *	peers must be on the base channel when the call completes.
- *
- * @external_auth: indicates result of offloaded authentication processing from
- *     user space
- *
- * @update_owe_info: Provide updated OWE info to driver. Driver implementing SME
- *	but offloading OWE processing to the user space will get the updated
- *	DH IE through this interface.
  */
 struct cfg80211_ops {
 	int	(*suspend)(struct wiphy *wiphy, struct cfg80211_wowlan *wow);
@@ -2883,7 +2811,7 @@ struct cfg80211_ops {
 	int	(*leave_ibss)(struct wiphy *wiphy, struct net_device *dev);
 
 	int	(*set_mcast_rate)(struct wiphy *wiphy, struct net_device *dev,
-				  int rate[NUM_NL80211_BANDS]);
+				  int rate[IEEE80211_NUM_BANDS]);
 
 	int	(*set_wiphy_params)(struct wiphy *wiphy, u32 changed);
 
@@ -3026,10 +2954,6 @@ struct cfg80211_ops {
 	void	(*tdls_cancel_channel_switch)(struct wiphy *wiphy,
 					      struct net_device *dev,
 					      const u8 *addr);
-	int     (*external_auth)(struct wiphy *wiphy, struct net_device *dev,
-				 struct cfg80211_external_auth_params *params);
-	int	(*update_owe_info)(struct wiphy *wiphy, struct net_device *dev,
-				   struct cfg80211_update_owe_info *owe_info);
 };
 
 /*
@@ -3335,21 +3259,6 @@ struct wiphy_iftype_ext_capab {
 };
 
 /**
- * struct wiphy_iftype_akm_suites - This structure encapsulates supported akm
- * suites for interface types defined in @iftypes_mask. Each type in the
- * @iftypes_mask must be unique across all instances of iftype_akm_suites.
- *
- * @iftypes_mask: bitmask of interfaces types
- * @akm_suites: points to an array of supported akm suites
- * @n_akm_suites: number of supported AKM suites
- */
-struct wiphy_iftype_akm_suites {
-	u16 iftypes_mask;
-	const u32 *akm_suites;
-	int n_akm_suites;
-};
-
-/**
  * struct wiphy - wireless hardware description
  * @reg_notifier: the driver's regulatory notification callback,
  *	note that if your driver uses wiphy_apply_custom_regulatory()
@@ -3361,12 +3270,6 @@ struct wiphy_iftype_akm_suites {
  * @signal_type: signal type reported in &struct cfg80211_bss.
  * @cipher_suites: supported cipher suites
  * @n_cipher_suites: number of supported cipher suites
- * @iftype_akm_suites: array of supported akm suites info per interface type.
- *	Note that the bits in @iftypes_mask inside this structure cannot
- *	overlap (i.e. only one occurrence of each type is allowed across all
- *	instances of iftype_akm_suites).
- * @num_iftype_akm_suites: number of interface types for which supported akm
- *	suites are specified separately.
  * @retry_short: Retry limit for short frames (dot11ShortRetryLimit)
  * @retry_long: Retry limit for long frames (dot11LongRetryLimit)
  * @frag_threshold: Fragmentation threshold (dot11FragmentationThreshold);
@@ -3551,9 +3454,6 @@ struct wiphy {
 	int n_cipher_suites;
 	const u32 *cipher_suites;
 
-	const struct wiphy_iftype_akm_suites *iftype_akm_suites;
-	unsigned int num_iftype_akm_suites;
-
 	u8 retry_short;
 	u8 retry_long;
 	u32 frag_threshold;
@@ -3595,7 +3495,7 @@ struct wiphy {
 	 * help determine whether you own this wiphy or not. */
 	const void *privid;
 
-	struct ieee80211_supported_band *bands[NUM_NL80211_BANDS];
+	struct ieee80211_supported_band *bands[IEEE80211_NUM_BANDS];
 
 	/* Lets us get back the wiphy on the callback */
 	void (*reg_notifier)(struct wiphy *wiphy,
@@ -3830,9 +3730,6 @@ struct cfg80211_cached_keys;
  * @conn: (private) cfg80211 software SME connection state machine data
  * @connect_keys: (private) keys to set after connection is established
  * @conn_bss_type: connecting/connected BSS type
- * @conn_owner_nlportid: (private) connection owner socket port ID
- * @disconnect_wk: (private) auto-disconnect work
- * @disconnect_bssid: (private) the BSSID to use for auto-disconnect
  * @ibss_fixed: (private) IBSS is using fixed BSSID
  * @ibss_dfs_possible: (private) IBSS may change to a DFS channel
  * @event_list: (private) list for internal event processing
@@ -3864,10 +3761,6 @@ struct wireless_dev {
 	struct cfg80211_conn *conn;
 	struct cfg80211_cached_keys *connect_keys;
 	enum ieee80211_bss_type conn_bss_type;
-	u32 conn_owner_nlportid;
-
-	struct work_struct disconnect_wk;
-	u8 disconnect_bssid[ETH_ALEN];
 
 	struct list_head event_list;
 	spinlock_t event_lock;
@@ -3939,7 +3832,7 @@ static inline void *wdev_priv(struct wireless_dev *wdev)
  * @band: band, necessary due to channel number overlap
  * Return: The corresponding frequency (in MHz), or 0 if the conversion failed.
  */
-int ieee80211_channel_to_frequency(int chan, enum nl80211_band band);
+int ieee80211_channel_to_frequency(int chan, enum ieee80211_band band);
 
 /**
  * ieee80211_frequency_to_channel - convert frequency to channel number
@@ -4206,17 +4099,6 @@ const u8 *cfg80211_find_ie(u8 eid, const u8 *ies, int len);
  */
 const u8 *cfg80211_find_vendor_ie(unsigned int oui, u8 oui_type,
 				  const u8 *ies, int len);
-
-/**
- * cfg80211_send_layer2_update - send layer 2 update frame
- *
- * @dev: network device
- * @addr: STA MAC address
- *
- * Wireless drivers can use this function to update forwarding tables in bridge
- * devices upon STA association.
- */
-void cfg80211_send_layer2_update(struct net_device *dev, const u8 *addr);
 
 /**
  * DOC: Regulatory enforcement infrastructure
@@ -4732,8 +4614,7 @@ void cfg80211_ibss_joined(struct net_device *dev, const u8 *bssid,
  * cfg80211 then sends a notification to userspace.
  */
 void cfg80211_notify_new_peer_candidate(struct net_device *dev,
-		const u8 *macaddr, const u8 *ie, u8 ie_len,
-		int sig_dbm, gfp_t gfp);
+		const u8 *macaddr, const u8 *ie, u8 ie_len, gfp_t gfp);
 
 /**
  * DOC: RFkill integration
@@ -5583,7 +5464,7 @@ void cfg80211_ch_switch_started_notify(struct net_device *dev,
  * Returns %true if the conversion was successful, %false otherwise.
  */
 bool ieee80211_operating_class_to_band(u8 operating_class,
-				       enum nl80211_band *band);
+				       enum ieee80211_band *band);
 
 /**
  * ieee80211_chandef_to_operating_class - convert chandef to operation class
@@ -5893,17 +5774,6 @@ void cfg80211_get_drvinfo(struct net_device *dev, struct ethtool_drvinfo *info);
  */
 void cfg80211_ap_stopped(struct net_device *netdev, gfp_t gfp);
 
-/**
- * cfg80211_external_auth_request - userspace request for authentication
- * @netdev: network device
- * @params: External authentication parameters
- * @gfp: allocation flags
- * Returns: 0 on success, < 0 on error
- */
-int cfg80211_external_auth_request(struct net_device *netdev,
-				   struct cfg80211_external_auth_params *params,
-				   gfp_t gfp);
-
 /* Logging, debugging and troubleshooting/diagnostic helpers. */
 
 /* wiphy_printk helpers, similar to dev_printk */
@@ -5949,22 +5819,5 @@ int cfg80211_external_auth_request(struct net_device *netdev,
  */
 #define wiphy_WARN(wiphy, format, args...)			\
 	WARN(1, "wiphy: %s\n" format, wiphy_name(wiphy), ##args);
-
-/**
- * cfg80211_update_owe_info_event - Notify the peer's OWE info to user space
- * @netdev: network device
- * @owe_info: peer's owe info
- * @gfp: allocation flags
- */
-void cfg80211_update_owe_info_event(struct net_device *netdev,
-				    struct cfg80211_update_owe_info *owe_info,
-				    gfp_t gfp);
-
-/* Due to our tree having a backport of
- * 57fbcce37be7c1d2622b56587c10ade00e96afa3, this allows QC to support 4.7+
- * kernels that use the newer NL80211_BAND_* and older kernels that use the
- * older IEEE80211_BAND_* enums.
- */
-#define CFG80211_REMOVE_IEEE80211_BACKPORT 1
 
 #endif /* __NET_CFG80211_H */

@@ -12,20 +12,13 @@
 #include <linux/bpf.h>
 #include <linux/syscalls.h>
 #include <linux/slab.h>
-#include <linux/vmalloc.h>
-#include <linux/mmzone.h>
 #include <linux/anon_inodes.h>
 #include <linux/file.h>
 #include <linux/license.h>
 #include <linux/filter.h>
 #include <linux/version.h>
 
-#define BPF_OBJ_FLAG_MASK   (BPF_F_RDONLY | BPF_F_WRONLY)
-
-DEFINE_PER_CPU(int, bpf_prog_active);
-
-int sysctl_unprivileged_bpf_disabled __read_mostly =
-	IS_BUILTIN(CONFIG_BPF_UNPRIV_DEFAULT_OFF) ? 2 : 0;
+int sysctl_unprivileged_bpf_disabled __read_mostly;
 
 static LIST_HEAD(bpf_map_types);
 
@@ -51,43 +44,6 @@ static struct bpf_map *find_and_alloc_map(union bpf_attr *attr)
 void bpf_register_map_type(struct bpf_map_type_list *tl)
 {
 	list_add(&tl->list_node, &bpf_map_types);
-}
-
-void *bpf_map_area_alloc(size_t size)
-{
-	/* We definitely need __GFP_NORETRY, so OOM killer doesn't
-	 * trigger under memory pressure as we really just want to
-	 * fail instead.
-	 */
-	const gfp_t flags = __GFP_NOWARN | __GFP_NORETRY | __GFP_ZERO;
-	void *area;
-
-	if (size <= (PAGE_SIZE << PAGE_ALLOC_COSTLY_ORDER)) {
-		area = kmalloc(size, GFP_USER | flags);
-		if (area != NULL)
-			return area;
-	}
-
-	return __vmalloc(size, GFP_KERNEL | __GFP_HIGHMEM | flags,
-			 PAGE_KERNEL);
-}
-
-void bpf_map_area_free(void *area)
-{
-	kvfree(area);
-}
-
-int bpf_map_precharge_memlock(u32 pages)
-{
-	struct user_struct *user = get_current_user();
-	unsigned long memlock_limit, cur;
-
-	memlock_limit = rlimit(RLIMIT_MEMLOCK) >> PAGE_SHIFT;
-	cur = atomic_long_read(&user->locked_vm);
-	free_uid(user);
-	if (cur + pages > memlock_limit)
-		return -EPERM;
-	return 0;
 }
 
 static int bpf_map_charge_memlock(struct bpf_map *map)
@@ -122,7 +78,6 @@ static void bpf_map_free_deferred(struct work_struct *work)
 	struct bpf_map *map = container_of(work, struct bpf_map, work);
 
 	bpf_map_uncharge_memlock(map);
-	security_bpf_map_free(map);
 	/* implementation dependent freeing */
 	map->ops->map_free(map);
 }
@@ -154,82 +109,18 @@ void bpf_map_put_with_uref(struct bpf_map *map)
 
 static int bpf_map_release(struct inode *inode, struct file *filp)
 {
-	struct bpf_map *map = filp->private_data;
-
-	if (map->ops->map_release)
-		map->ops->map_release(map, filp);
-
-	bpf_map_put_with_uref(map);
+	bpf_map_put_with_uref(filp->private_data);
 	return 0;
 }
 
-#ifdef CONFIG_PROC_FS
-static void bpf_map_show_fdinfo(struct seq_file *m, struct file *filp)
-{
-        const struct bpf_map *map = filp->private_data;
-
-        seq_printf(m,
-                   "map_type:\t%u\n"
-                   "key_size:\t%u\n"
-                   "value_size:\t%u\n"
-                   "max_entries:\t%u\n"
-                   "map_flags:\t%#x\n",
-                   map->map_type,
-                   map->key_size,
-                   map->value_size,
-                   map->max_entries,
-                   map->map_flags);
-}
-#endif
-
-static ssize_t bpf_dummy_read(struct file *filp, char __user *buf, size_t siz,
-			      loff_t *ppos)
-{
-	/* We need this handler such that alloc_file() enables
-	 * f_mode with FMODE_CAN_READ.
-	 */
-	return -EINVAL;
-}
-
-static ssize_t bpf_dummy_write(struct file *filp, const char __user *buf,
-			       size_t siz, loff_t *ppos)
-{
-	/* We need this handler such that alloc_file() enables
-	 * f_mode with FMODE_CAN_WRITE.
-	 */
-	return -EINVAL;
-}
-
-const struct file_operations bpf_map_fops = {
-#ifdef CONFIG_PROC_FS
-	.show_fdinfo	= bpf_map_show_fdinfo,
-#endif
-	.release	= bpf_map_release,
-	.read		= bpf_dummy_read,
-	.write		= bpf_dummy_write,
+static const struct file_operations bpf_map_fops = {
+	.release = bpf_map_release,
 };
 
-int bpf_map_new_fd(struct bpf_map *map, int flags)
+int bpf_map_new_fd(struct bpf_map *map)
 {
-	int ret;
-
-	ret = security_bpf_map(map, OPEN_FMODE(flags));
-	if (ret < 0)
-		return ret;
-
 	return anon_inode_getfd("bpf-map", &bpf_map_fops, map,
-				flags | O_CLOEXEC);
-}
-
-int bpf_get_file_flag(int flags)
-{
-	if ((flags & BPF_F_RDONLY) && (flags & BPF_F_WRONLY))
-		return -EINVAL;
-	if (flags & BPF_F_RDONLY)
-		return O_RDONLY;
-	if (flags & BPF_F_WRONLY)
-		return O_WRONLY;
-	return O_RDWR;
+				O_RDWR | O_CLOEXEC);
 }
 
 /* helper macro to check that unused fields 'union bpf_attr' are zero */
@@ -240,25 +131,16 @@ int bpf_get_file_flag(int flags)
 		   offsetof(union bpf_attr, CMD##_LAST_FIELD) - \
 		   sizeof(attr->CMD##_LAST_FIELD)) != NULL
 
-/* 末字段是 inner_map_fd 而不是 map_flags：CHECK_ATTR 会把「末字段之后」
- * 的字节当作必须为零的保留区，若还停在 map_flags 上，合法的
- * inner_map_fd（map-in-map 用）会被判成非法。
- */
-#define BPF_MAP_CREATE_LAST_FIELD inner_map_fd
+#define BPF_MAP_CREATE_LAST_FIELD max_entries
 /* called via syscall */
 static int map_create(union bpf_attr *attr)
 {
 	struct bpf_map *map;
-	int f_flags;
 	int err;
 
 	err = CHECK_ATTR(BPF_MAP_CREATE);
 	if (err)
 		return -EINVAL;
-
-	f_flags = bpf_get_file_flag(attr->map_flags);
-	if (f_flags < 0)
-		return f_flags;
 
 	/* find map type and init map: hashtable vs rbtree vs bloom vs ... */
 	map = find_and_alloc_map(attr);
@@ -268,15 +150,11 @@ static int map_create(union bpf_attr *attr)
 	atomic_set(&map->refcnt, 1);
 	atomic_set(&map->usercnt, 1);
 
-	err = security_bpf_map_alloc(map);
-	if (err)
-		goto free_map_nouncharge;
-
 	err = bpf_map_charge_memlock(map);
 	if (err)
-		goto free_map_sec;
+		goto free_map;
 
-	err = bpf_map_new_fd(map, f_flags);
+	err = bpf_map_new_fd(map);
 	if (err < 0)
 		/* failed to allocate fd */
 		goto free_map;
@@ -284,10 +162,6 @@ static int map_create(union bpf_attr *attr)
 	return err;
 
 free_map:
-	bpf_map_uncharge_memlock(map);
-free_map_sec:
-	security_bpf_map_free(map);
-free_map_nouncharge:
 	map->ops->map_free(map);
 	return err;
 }
@@ -342,15 +216,8 @@ static void __user *u64_to_ptr(__u64 val)
 	return (void __user *) (unsigned long) val;
 }
 
-int __weak bpf_stackmap_copy(struct bpf_map *map, void *key, void *value)
-{
-	return -ENOTSUPP;
-}
-
 /* last field in 'union bpf_attr' used by this command */
 #define BPF_MAP_LOOKUP_ELEM_LAST_FIELD value
-/* pop 用的结构体与 lookup 相同（只要 key/value 两个字段） */
-#define BPF_MAP_LOOKUP_AND_DELETE_ELEM_LAST_FIELD value
 
 static int map_lookup_elem(union bpf_attr *attr)
 {
@@ -359,7 +226,6 @@ static int map_lookup_elem(union bpf_attr *attr)
 	int ufd = attr->map_fd;
 	struct bpf_map *map;
 	void *key, *value, *ptr;
-	u32 value_size;
 	struct fd f;
 	int err;
 
@@ -371,11 +237,6 @@ static int map_lookup_elem(union bpf_attr *attr)
 	if (IS_ERR(map))
 		return PTR_ERR(map);
 
-	if (!(f.file->f_mode & FMODE_CAN_READ)) {
-		err = -EPERM;
-		goto err_put;
-	}
-
 	err = -ENOMEM;
 	key = kmalloc(map->key_size, GFP_USER);
 	if (!key)
@@ -385,53 +246,23 @@ static int map_lookup_elem(union bpf_attr *attr)
 	if (copy_from_user(key, ukey, map->key_size) != 0)
 		goto free_key;
 
-	if (map->map_type == BPF_MAP_TYPE_PERCPU_HASH ||
-	    map->map_type == BPF_MAP_TYPE_PERCPU_ARRAY)
-		value_size = round_up(map->value_size, 8) * num_possible_cpus();
-	else
-		value_size = map->value_size;
-
 	err = -ENOMEM;
-	value = kmalloc(value_size, GFP_USER | __GFP_NOWARN);
+	value = kmalloc(map->value_size, GFP_USER | __GFP_NOWARN);
 	if (!value)
 		goto free_key;
 
-	/* LRU_PERCPU_HASH 的 value 同样是 per-cpu 的，必须走同一条拷贝路径，
-	 * 否则会把 per-cpu 区当普通内存读。
-	 */
-	if (map->map_type == BPF_MAP_TYPE_PERCPU_HASH ||
-	    map->map_type == BPF_MAP_TYPE_LRU_PERCPU_HASH) {
-		err = bpf_percpu_hash_copy(map, key, value);
-	} else if (map->map_type == BPF_MAP_TYPE_PERCPU_ARRAY) {
-		err = bpf_percpu_array_copy(map, key, value);
-	} else if (map->map_type == BPF_MAP_TYPE_STACK_TRACE) {
-		err = bpf_stackmap_copy(map, key, value);
-	} else if (map->map_type == BPF_MAP_TYPE_ARRAY_OF_MAPS) {
-		/* ARRAY_OF_MAPS 的 value 是内层 map 的指针（内核地址）。
-		 * 4.9 通过 bpf_map_fd_sys_lookup_elem() 把它换成 map->id
-		 * 再返回给用户态；而 4.4 整棵树没有 map ID 基础设施
-		 * （没有 map_idr / BPF_MAP_GET_FD_BY_ID / bpf_map.id 字段）。
-		 * 若落到下面通用的 else 分支，会把内核指针直接
-		 * copy_to_user 出去 —— 那是信息泄露 + 地址随机化绕过。
-		 * 所以这里明确拒绝，用户态无法通过 syscall 反查内层 map；
-		 * BPF 程序内的 lookup 不受影响（走 verifier 的
-		 * inner_map_meta 路径）。
-		 */
-		err = -EOPNOTSUPP;
-	} else {
-		rcu_read_lock();
-		ptr = map->ops->map_lookup_elem(map, key);
-		if (ptr)
-			memcpy(value, ptr, value_size);
-		rcu_read_unlock();
-		err = ptr ? 0 : -ENOENT;
-	}
+	rcu_read_lock();
+	ptr = map->ops->map_lookup_elem(map, key);
+	if (ptr)
+		memcpy(value, ptr, map->value_size);
+	rcu_read_unlock();
 
-	if (err)
+	err = -ENOENT;
+	if (!ptr)
 		goto free_value;
 
 	err = -EFAULT;
-	if (copy_to_user(uvalue, value, value_size) != 0)
+	if (copy_to_user(uvalue, value, map->value_size) != 0)
 		goto free_value;
 
 	err = 0;
@@ -447,8 +278,6 @@ err_put:
 
 #define BPF_MAP_UPDATE_ELEM_LAST_FIELD flags
 
-static int map_push_elem(union bpf_attr *attr);
-
 static int map_update_elem(union bpf_attr *attr)
 {
 	void __user *ukey = u64_to_ptr(attr->key);
@@ -456,35 +285,16 @@ static int map_update_elem(union bpf_attr *attr)
 	int ufd = attr->map_fd;
 	struct bpf_map *map;
 	void *key, *value;
-	u32 value_size;
 	struct fd f;
 	int err;
 
 	if (CHECK_ATTR(BPF_MAP_UPDATE_ELEM))
 		return -EINVAL;
 
-	/* queue/stack map 没有 key 概念，更新语义就是 push。
-	 * 这里必须先按类型分流 —— 通用路径会去读 attr->key，
-	 * 对这两种类型是无意义的（key_size == 0）。
-	 */
 	f = fdget(ufd);
 	map = __bpf_map_get(f);
 	if (IS_ERR(map))
 		return PTR_ERR(map);
-
-	if (map->map_type == BPF_MAP_TYPE_QUEUE ||
-	    map->map_type == BPF_MAP_TYPE_STACK) {
-		/* 没有 key，整条通用流程都不适用（key_size 为 0）。
-		 * 交给 push 处理器，它自己重新取 fd。
-		 */
-		fdput(f);
-		return map_push_elem(attr);
-	}
-
-	if (!(f.file->f_mode & FMODE_CAN_WRITE)) {
-		err = -EPERM;
-		goto err_put;
-	}
 
 	err = -ENOMEM;
 	key = kmalloc(map->key_size, GFP_USER);
@@ -495,46 +305,21 @@ static int map_update_elem(union bpf_attr *attr)
 	if (copy_from_user(key, ukey, map->key_size) != 0)
 		goto free_key;
 
-	if (map->map_type == BPF_MAP_TYPE_PERCPU_HASH ||
-	    map->map_type == BPF_MAP_TYPE_PERCPU_ARRAY)
-		value_size = round_up(map->value_size, 8) * num_possible_cpus();
-	else
-		value_size = map->value_size;
-
 	err = -ENOMEM;
-	value = kmalloc(value_size, GFP_USER | __GFP_NOWARN);
+	value = kmalloc(map->value_size, GFP_USER | __GFP_NOWARN);
 	if (!value)
 		goto free_key;
 
 	err = -EFAULT;
-	if (copy_from_user(value, uvalue, value_size) != 0)
+	if (copy_from_user(value, uvalue, map->value_size) != 0)
 		goto free_value;
 
-	/* must increment bpf_prog_active to avoid kprobe+bpf triggering from
-	 * inside bpf map update or delete otherwise deadlocks are possible
+	/* eBPF program that use maps are running under rcu_read_lock(),
+	 * therefore all map accessors rely on this fact, so do the same here
 	 */
-	preempt_disable();
-	__this_cpu_inc(bpf_prog_active);
-	if (map->map_type == BPF_MAP_TYPE_PERCPU_HASH ||
-	    map->map_type == BPF_MAP_TYPE_LRU_PERCPU_HASH) {
-		err = bpf_percpu_hash_update(map, key, value, attr->flags);
-	} else if (map->map_type == BPF_MAP_TYPE_PERCPU_ARRAY) {
-		err = bpf_percpu_array_update(map, key, value, attr->flags);
-	} else if (map->map_type == BPF_MAP_TYPE_PERF_EVENT_ARRAY ||
-		   map->map_type == BPF_MAP_TYPE_PROG_ARRAY ||
-		   map->map_type == BPF_MAP_TYPE_CGROUP_ARRAY ||
-		   map->map_type == BPF_MAP_TYPE_ARRAY_OF_MAPS) {
-		rcu_read_lock();
-		err = bpf_fd_array_map_update_elem(map, f.file, key, value,
-						   attr->flags);
-		rcu_read_unlock();
-	} else {
-		rcu_read_lock();
-		err = map->ops->map_update_elem(map, key, value, attr->flags);
-		rcu_read_unlock();
-	}
-	__this_cpu_dec(bpf_prog_active);
-	preempt_enable();
+	rcu_read_lock();
+	err = map->ops->map_update_elem(map, key, value, attr->flags);
+	rcu_read_unlock();
 
 free_value:
 	kfree(value);
@@ -546,105 +331,6 @@ err_put:
 }
 
 #define BPF_MAP_DELETE_ELEM_LAST_FIELD key
-
-/* queue/stack map 的 push：value 由用户态提供，不需要 key。
- * 对应 BPF_MAP_UPDATE_ELEM 的新直接用 BPF_EXIST 语义。
- */
-static int map_push_elem(union bpf_attr *attr)
-{
-	void __user *uvalue = u64_to_ptr(attr->value);
-	int ufd = attr->map_fd;
-	struct bpf_map *map;
-	void *value;
-	struct fd f;
-	int err;
-
-	if (CHECK_ATTR(BPF_MAP_UPDATE_ELEM))
-		return -EINVAL;
-
-	f = fdget(ufd);
-	map = __bpf_map_get(f);
-	if (IS_ERR(map))
-		return PTR_ERR(map);
-
-	if (!(f.file->f_mode & FMODE_CAN_WRITE)) {
-		err = -EPERM;
-		goto err_put;
-	}
-
-	err = -ENOMEM;
-	value = kmalloc(map->value_size, GFP_USER | __GFP_NOWARN);
-	if (!value)
-		goto err_put;
-
-	if (copy_from_user(value, uvalue, map->value_size) != 0) {
-		err = -EFAULT;
-		goto free_value;
-	}
-
-	/* push 走 map_update_elem（带 BPF_EXIST 时允许覆盖最老的元素） */
-	rcu_read_lock();
-	err = map->ops->map_push_elem(map, value, attr->flags);
-	rcu_read_unlock();
-
-free_value:
-	kfree(value);
-err_put:
-	fdput(f);
-	return err;
-}
-
-/* pop/peek：把元素取到用户态缓冲区。
- * is_delete=true 表示 pop（取出并移除），false 表示 peek（只看不取）。
- */
-static int map_pop_elem(union bpf_attr *attr, bool is_delete)
-{
-	void __user *uvalue = u64_to_ptr(attr->value);
-	int ufd = attr->map_fd;
-	struct bpf_map *map;
-	void *value;
-	struct fd f;
-	int err;
-
-	/* CHECK_ATTR 用 ## 拼接 CMD##_LAST_FIELD，参数必须是字面量，
-	 * 不能是运行时三目表达式。pop/peek 共用 key/value 两个字段，
-	 * 两者结构一致，统一按 LOOKUP_AND_DELETE_ELEM 校验即可。
-	 */
-	if (CHECK_ATTR(BPF_MAP_LOOKUP_AND_DELETE_ELEM))
-		return -EINVAL;
-
-	f = fdget(ufd);
-	map = __bpf_map_get(f);
-	if (IS_ERR(map))
-		return PTR_ERR(map);
-
-	if (!(f.file->f_mode & FMODE_CAN_READ)) {
-		err = -EPERM;
-		goto err_put;
-	}
-
-	err = -ENOMEM;
-	value = kmalloc(map->value_size, GFP_USER | __GFP_NOWARN);
-	if (!value)
-		goto err_put;
-
-	rcu_read_lock();
-	if (is_delete)
-		err = map->ops->map_pop_elem(map, value);
-	else
-		err = map->ops->map_peek_elem(map, value);
-	rcu_read_unlock();
-
-	if (!err) {
-		if (copy_to_user(uvalue, value, map->value_size) != 0)
-			err = -EFAULT;
-	}
-
-	kfree(value);
-err_put:
-	fdput(f);
-	return err;
-}
 
 static int map_delete_elem(union bpf_attr *attr)
 {
@@ -663,11 +349,6 @@ static int map_delete_elem(union bpf_attr *attr)
 	if (IS_ERR(map))
 		return PTR_ERR(map);
 
-	if (!(f.file->f_mode & FMODE_CAN_WRITE)) {
-		err = -EPERM;
-		goto err_put;
-	}
-
 	err = -ENOMEM;
 	key = kmalloc(map->key_size, GFP_USER);
 	if (!key)
@@ -677,13 +358,9 @@ static int map_delete_elem(union bpf_attr *attr)
 	if (copy_from_user(key, ukey, map->key_size) != 0)
 		goto free_key;
 
-	preempt_disable();
-	__this_cpu_inc(bpf_prog_active);
 	rcu_read_lock();
 	err = map->ops->map_delete_elem(map, key);
 	rcu_read_unlock();
-	__this_cpu_dec(bpf_prog_active);
-	preempt_enable();
 
 free_key:
 	kfree(key);
@@ -712,11 +389,6 @@ static int map_get_next_key(union bpf_attr *attr)
 	map = __bpf_map_get(f);
 	if (IS_ERR(map))
 		return PTR_ERR(map);
-
-	if (!(f.file->f_mode & FMODE_CAN_READ)) {
-		err = -EPERM;
-		goto err_put;
-	}
 
 	if (ukey) {
 		err = -ENOMEM;
@@ -790,39 +462,19 @@ static void free_used_maps(struct bpf_prog_aux *aux)
 	kfree(aux->used_maps);
 }
 
-int __bpf_prog_charge(struct user_struct *user, u32 pages)
-{
-	unsigned long memlock_limit = rlimit(RLIMIT_MEMLOCK) >> PAGE_SHIFT;
-	unsigned long user_bufs;
-
-	if (user) {
-		user_bufs = atomic_long_add_return(pages, &user->locked_vm);
-		if (user_bufs > memlock_limit) {
-			atomic_long_sub(pages, &user->locked_vm);
-			return -EPERM;
-		}
-	}
-
-	return 0;
-}
-
-void __bpf_prog_uncharge(struct user_struct *user, u32 pages)
-{
-	if (user)
-		atomic_long_sub(pages, &user->locked_vm);
-}
-
 static int bpf_prog_charge_memlock(struct bpf_prog *prog)
 {
 	struct user_struct *user = get_current_user();
-	int ret;
+	unsigned long memlock_limit;
 
-	ret = __bpf_prog_charge(user, prog->pages);
-	if (ret) {
+	memlock_limit = rlimit(RLIMIT_MEMLOCK) >> PAGE_SHIFT;
+
+	atomic_long_add(prog->pages, &user->locked_vm);
+	if (atomic_long_read(&user->locked_vm) > memlock_limit) {
+		atomic_long_sub(prog->pages, &user->locked_vm);
 		free_uid(user);
-		return ret;
+		return -EPERM;
 	}
-
 	prog->aux->user = user;
 	return 0;
 }
@@ -831,24 +483,30 @@ static void bpf_prog_uncharge_memlock(struct bpf_prog *prog)
 {
 	struct user_struct *user = prog->aux->user;
 
-	__bpf_prog_uncharge(user, prog->pages);
+	atomic_long_sub(prog->pages, &user->locked_vm);
 	free_uid(user);
 }
 
-static void __bpf_prog_put_rcu(struct rcu_head *rcu)
+static void __prog_put_common(struct rcu_head *rcu)
 {
 	struct bpf_prog_aux *aux = container_of(rcu, struct bpf_prog_aux, rcu);
 
 	free_used_maps(aux);
 	bpf_prog_uncharge_memlock(aux->prog);
-	security_bpf_prog_free(aux);
 	bpf_prog_free(aux->prog);
+}
+
+/* version of bpf_prog_put() that is called after a grace period */
+void bpf_prog_put_rcu(struct bpf_prog *prog)
+{
+	if (atomic_dec_and_test(&prog->aux->refcnt))
+		call_rcu(&prog->aux->rcu, __prog_put_common);
 }
 
 void bpf_prog_put(struct bpf_prog *prog)
 {
 	if (atomic_dec_and_test(&prog->aux->refcnt))
-		call_rcu(&prog->aux->rcu, __bpf_prog_put_rcu);
+		__prog_put_common(&prog->aux->rcu);
 }
 EXPORT_SYMBOL_GPL(bpf_prog_put);
 
@@ -856,29 +514,21 @@ static int bpf_prog_release(struct inode *inode, struct file *filp)
 {
 	struct bpf_prog *prog = filp->private_data;
 
-	bpf_prog_put(prog);
+	bpf_prog_put_rcu(prog);
 	return 0;
 }
 
-const struct file_operations bpf_prog_fops = {
+static const struct file_operations bpf_prog_fops = {
         .release = bpf_prog_release,
-	.read		= bpf_dummy_read,
-	.write		= bpf_dummy_write,
 };
 
 int bpf_prog_new_fd(struct bpf_prog *prog)
 {
-	int ret;
-
-	ret = security_bpf_prog(prog);
-	if (ret < 0)
-		return ret;
-
 	return anon_inode_getfd("bpf-prog", &bpf_prog_fops, prog,
 				O_RDWR | O_CLOEXEC);
 }
 
-static struct bpf_prog *____bpf_prog_get(struct fd f)
+static struct bpf_prog *__bpf_prog_get(struct fd f)
 {
 	if (!f.file)
 		return ERR_PTR(-EBADF);
@@ -890,50 +540,33 @@ static struct bpf_prog *____bpf_prog_get(struct fd f)
 	return f.file->private_data;
 }
 
-struct bpf_prog *bpf_prog_add(struct bpf_prog *prog, int i)
+struct bpf_prog *bpf_prog_inc(struct bpf_prog *prog)
 {
-	if (atomic_add_return(i, &prog->aux->refcnt) > BPF_MAX_REFCNT) {
-		atomic_sub(i, &prog->aux->refcnt);
+	if (atomic_inc_return(&prog->aux->refcnt) > BPF_MAX_REFCNT) {
+		atomic_dec(&prog->aux->refcnt);
 		return ERR_PTR(-EBUSY);
 	}
 	return prog;
 }
-EXPORT_SYMBOL_GPL(bpf_prog_add);
 
-struct bpf_prog *bpf_prog_inc(struct bpf_prog *prog)
-{
-	return bpf_prog_add(prog, 1);
-}
-
-static struct bpf_prog *__bpf_prog_get(u32 ufd, enum bpf_prog_type *type)
+/* called by sockets/tracing/seccomp before attaching program to an event
+ * pairs with bpf_prog_put()
+ */
+struct bpf_prog *bpf_prog_get(u32 ufd)
 {
 	struct fd f = fdget(ufd);
 	struct bpf_prog *prog;
 
-	prog = ____bpf_prog_get(f);
+	prog = __bpf_prog_get(f);
 	if (IS_ERR(prog))
 		return prog;
-	if (type && prog->type != *type) {
-		prog = ERR_PTR(-EINVAL);
-		goto out;
-	}
 
 	prog = bpf_prog_inc(prog);
-out:
 	fdput(f);
+
 	return prog;
 }
-
-struct bpf_prog *bpf_prog_get(u32 ufd)
-{
-	return __bpf_prog_get(ufd, NULL);
-}
-
-struct bpf_prog *bpf_prog_get_type(u32 ufd, enum bpf_prog_type type)
-{
-	return __bpf_prog_get(ufd, &type);
-}
-EXPORT_SYMBOL_GPL(bpf_prog_get_type);
+EXPORT_SYMBOL_GPL(bpf_prog_get);
 
 /* last field in 'union bpf_attr' used by this command */
 #define	BPF_PROG_LOAD_LAST_FIELD kern_version
@@ -965,9 +598,7 @@ static int bpf_prog_load(union bpf_attr *attr)
 	    attr->kern_version != LINUX_VERSION_CODE)
 		return -EINVAL;
 
-	if (type != BPF_PROG_TYPE_SOCKET_FILTER &&
-	    type != BPF_PROG_TYPE_CGROUP_SKB &&
-	    !capable(CAP_SYS_ADMIN))
+	if (type != BPF_PROG_TYPE_SOCKET_FILTER && !capable(CAP_SYS_ADMIN))
 		return -EPERM;
 
 	/* plain bpf_prog allocation */
@@ -975,13 +606,9 @@ static int bpf_prog_load(union bpf_attr *attr)
 	if (!prog)
 		return -ENOMEM;
 
-	err = security_bpf_prog_alloc(prog->aux);
-	if (err)
-		goto free_prog_nouncharge;
-
 	err = bpf_prog_charge_memlock(prog);
 	if (err)
-		goto free_prog_sec;
+		goto free_prog_nouncharge;
 
 	prog->len = attr->insn_cnt;
 
@@ -1007,7 +634,7 @@ static int bpf_prog_load(union bpf_attr *attr)
 		goto free_used_maps;
 
 	/* eBPF program is ready to be JITed */
-	prog = bpf_prog_select_runtime(prog, &err);
+	err = bpf_prog_select_runtime(prog);
 	if (err < 0)
 		goto free_used_maps;
 
@@ -1022,18 +649,16 @@ free_used_maps:
 	free_used_maps(prog->aux);
 free_prog:
 	bpf_prog_uncharge_memlock(prog);
-free_prog_sec:
-	security_bpf_prog_free(prog->aux);
 free_prog_nouncharge:
 	bpf_prog_free(prog);
 	return err;
 }
 
-#define BPF_OBJ_LAST_FIELD file_flags
+#define BPF_OBJ_LAST_FIELD bpf_fd
 
 static int bpf_obj_pin(const union bpf_attr *attr)
 {
-	if (CHECK_ATTR(BPF_OBJ) || attr->file_flags != 0)
+	if (CHECK_ATTR(BPF_OBJ))
 		return -EINVAL;
 
 	return bpf_obj_pin_user(attr->bpf_fd, u64_to_ptr(attr->pathname));
@@ -1041,127 +666,15 @@ static int bpf_obj_pin(const union bpf_attr *attr)
 
 static int bpf_obj_get(const union bpf_attr *attr)
 {
-	if (CHECK_ATTR(BPF_OBJ) || attr->bpf_fd != 0 ||
-	    attr->file_flags & ~BPF_OBJ_FLAG_MASK)
+	if (CHECK_ATTR(BPF_OBJ) || attr->bpf_fd != 0)
 		return -EINVAL;
 
-	return bpf_obj_get_user(u64_to_ptr(attr->pathname),
-				attr->file_flags);
+	return bpf_obj_get_user(u64_to_ptr(attr->pathname));
 }
-
-#ifdef CONFIG_CGROUP_BPF
-
-#define BPF_PROG_ATTACH_LAST_FIELD attach_flags
-
-#define BPF_F_ATTACH_MASK \
-	(BPF_F_ALLOW_OVERRIDE | BPF_F_ALLOW_MULTI)
-
-static int bpf_prog_attach(const union bpf_attr *attr)
-{
-	struct bpf_prog *prog;
-	struct cgroup *cgrp;
-	int ret;
-
-	if (!capable(CAP_NET_ADMIN))
-		return -EPERM;
-
-	if (CHECK_ATTR(BPF_PROG_ATTACH))
-		return -EINVAL;
-
-	if (attr->attach_flags & ~BPF_F_ATTACH_MASK)
-		return -EINVAL;
-
-	switch (attr->attach_type) {
-	case BPF_CGROUP_INET_INGRESS:
-	case BPF_CGROUP_INET_EGRESS:
-		prog = bpf_prog_get_type(attr->attach_bpf_fd,
-					 BPF_PROG_TYPE_CGROUP_SKB);
-		if (IS_ERR(prog))
-			return PTR_ERR(prog);
-
-		cgrp = cgroup_get_from_fd(attr->target_fd);
-		if (IS_ERR(cgrp)) {
-			bpf_prog_put(prog);
-			return PTR_ERR(cgrp);
-		}
-
-		ret = cgroup_bpf_attach(cgrp, prog, attr->attach_type,
-					attr->attach_flags);
-		if (ret)
-			bpf_prog_put(prog);
-		cgroup_put(cgrp);
-		break;
-	case BPF_CGROUP_INET_SOCK_CREATE:
-		prog = bpf_prog_get_type(attr->attach_bpf_fd,
-					 BPF_PROG_TYPE_CGROUP_SOCK);
-		if (IS_ERR(prog))
-			return PTR_ERR(prog);
-
-		cgrp = cgroup_get_from_fd(attr->target_fd);
-		if (IS_ERR(cgrp)) {
-			bpf_prog_put(prog);
-			return PTR_ERR(cgrp);
-		}
-
-		ret = cgroup_bpf_attach(cgrp, prog, attr->attach_type,
-					attr->attach_flags);
-		if (ret)
-			bpf_prog_put(prog);
-		cgroup_put(cgrp);
-		break;
-	default:
-		return -EINVAL;
-	}
-
-	return ret;
-}
-
-#define BPF_PROG_DETACH_LAST_FIELD attach_type
-
-static int bpf_prog_detach(const union bpf_attr *attr)
-{
-	enum bpf_prog_type ptype;
-	struct bpf_prog *prog;
-	struct cgroup *cgrp;
-	int ret;
-
-	if (!capable(CAP_NET_ADMIN))
-		return -EPERM;
-
-	if (CHECK_ATTR(BPF_PROG_DETACH))
-		return -EINVAL;
-
-	switch (attr->attach_type) {
-	case BPF_CGROUP_INET_INGRESS:
-	case BPF_CGROUP_INET_EGRESS:
-		ptype = BPF_PROG_TYPE_CGROUP_SKB;
-		break;
-	case BPF_CGROUP_INET_SOCK_CREATE:
-		ptype = BPF_PROG_TYPE_CGROUP_SOCK;
-		break;
-	default:
-		return -EINVAL;
-	}
-
-	cgrp = cgroup_get_from_fd(attr->target_fd);
-	if (IS_ERR(cgrp))
-		return PTR_ERR(cgrp);
-
-	prog = bpf_prog_get_type(attr->attach_bpf_fd, ptype);
-	if (IS_ERR(prog))
-		prog = NULL;
-
-	ret = cgroup_bpf_detach(cgrp, prog, attr->attach_type, 0);
-	if (prog)
-		bpf_prog_put(prog);
-	cgroup_put(cgrp);
-	return ret;
-}
-#endif /* CONFIG_CGROUP_BPF */
 
 SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, size)
 {
-	union bpf_attr attr;
+	union bpf_attr attr = {};
 	int err;
 
 	if (sysctl_unprivileged_bpf_disabled && !capable(CAP_SYS_ADMIN))
@@ -1197,13 +710,8 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 	}
 
 	/* copy attributes from user space, may be less than sizeof(bpf_attr) */
-	memset(&attr, 0, sizeof(attr));
 	if (copy_from_user(&attr, uattr, size) != 0)
 		return -EFAULT;
-
-	err = security_bpf(cmd, &attr, size);
-	if (err < 0)
-		return err;
 
 	switch (cmd) {
 	case BPF_MAP_CREATE:
@@ -1221,15 +729,6 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 	case BPF_MAP_GET_NEXT_KEY:
 		err = map_get_next_key(&attr);
 		break;
-	case BPF_MAP_LOOKUP_AND_DELETE_ELEM:
-		/* queue/stack map 的 pop；对其它类型当前不额外支持，
-		 * 交给各自 ops 的返回值决定（会返回 -EINVAL）。
-		 */
-		err = map_pop_elem(&attr, true);
-		break;
-	case BPF_MAP_FREEZE:
-		err = -EINVAL;
-		break;
 	case BPF_PROG_LOAD:
 		err = bpf_prog_load(&attr);
 		break;
@@ -1239,16 +738,6 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 	case BPF_OBJ_GET:
 		err = bpf_obj_get(&attr);
 		break;
-
-#ifdef CONFIG_CGROUP_BPF
-	case BPF_PROG_ATTACH:
-		err = bpf_prog_attach(&attr);
-		break;
-	case BPF_PROG_DETACH:
-		err = bpf_prog_detach(&attr);
-		break;
-#endif
-
 	default:
 		err = -EINVAL;
 		break;

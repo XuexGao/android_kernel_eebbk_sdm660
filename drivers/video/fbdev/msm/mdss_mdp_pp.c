@@ -1,4 +1,4 @@
-/* Copyright (c) 2012-2020, The Linux Foundation. All rights reserved.
+/* Copyright (c) 2012-2018, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -120,18 +120,6 @@ struct mdp_csc_cfg mdp_csc_8bit_convert[MDSS_MDP_MAX_CSC] = {
 		{ 0x0, 0xff, 0x0, 0xff, 0x0, 0xff,},
 		{ 0x0010, 0x00eb, 0x0010, 0x00f0, 0x0010, 0x00f0,},
 	},
-	[MDSS_MDP_CSC_RGB2YUV_709FR] = {
-		0,
-		{
-			0x006d, 0x016e, 0x0025,
-			0xffc5, 0xff3b, 0x0100,
-			0x0100, 0xff17, 0xffe9
-		},
-		{ 0x0, 0x0, 0x0,},
-		{ 0x0, 0x0080, 0x0080,},
-		{ 0x0, 0xff, 0x0, 0xff, 0x0, 0xff,},
-		{ 0x0, 0xff, 0x0, 0xff, 0x0, 0xff,},
-	},
 	[MDSS_MDP_CSC_RGB2YUV_2020L] = {
 		0,
 		{
@@ -179,18 +167,6 @@ struct mdp_csc_cfg mdp_csc_8bit_convert[MDSS_MDP_MAX_CSC] = {
 		{ 0x0, 0x0, 0x0,},
 		{ 0x0, 0xff, 0x0, 0xff, 0x0, 0xff,},
 		{ 0x0, 0xff, 0x0, 0xff, 0x0, 0xff,},
-	},
-	[MDSS_MDP_CSC_RGB2RGB_L] = {
-		0,
-		{
-			0x01b7, 0x0000, 0x0000,
-			0x0000, 0x01b7, 0x0000,
-			0x0000, 0x0000, 0x01b7,
-		},
-		{ 0x0, 0x0, 0x0,},
-		{ 0x10, 0x10, 0x10,},
-		{ 0x0, 0xff, 0x0, 0xff, 0x0, 0xff,},
-		{ 0x10, 0xeb, 0x10, 0xeb, 0x10, 0xeb,},
 	},
 };
 
@@ -291,18 +267,6 @@ struct mdp_csc_cfg mdp_csc_10bit_convert[MDSS_MDP_MAX_CSC] = {
 		{ 0x0, 0x3ff, 0x0, 0x3ff, 0x0, 0x3ff,},
 		{ 0x0040, 0x03ac, 0x0040, 0x03c0, 0x0040, 0x03c0,},
 	},
-	[MDSS_MDP_CSC_RGB2YUV_709FR] = {
-		0,
-		{
-			0x006d, 0x016e, 0x0025,
-			0xffc5, 0xff3b, 0x0100,
-			0x0100, 0xff17, 0xffe9
-		},
-		{ 0x0, 0x0, 0x0,},
-		{ 0x0, 0x0200, 0x0200,},
-		{ 0x0, 0x3ff, 0x0, 0x3ff, 0x0, 0x3ff,},
-		{ 0x0, 0x3ff, 0x0, 0x3ff, 0x0, 0x3ff,},
-	},
 	[MDSS_MDP_CSC_RGB2YUV_2020L] = {
 		0,
 		{
@@ -350,18 +314,6 @@ struct mdp_csc_cfg mdp_csc_10bit_convert[MDSS_MDP_MAX_CSC] = {
 		{ 0x0, 0x0, 0x0,},
 		{ 0x0, 0x3ff, 0x0, 0x3ff, 0x0, 0x3ff,},
 		{ 0x0, 0x3ff, 0x0, 0x3ff, 0x0, 0x3ff,},
-	},
-	[MDSS_MDP_CSC_RGB2RGB_L] = {
-		0,
-		{
-			0x01b7, 0x0000, 0x0000,
-			0x0000, 0x01b7, 0x0000,
-			0x0000, 0x0000, 0x01b7,
-		},
-		{ 0x0, 0x0, 0x0,},
-		{ 0x40, 0x40, 0x40,},
-		{ 0x0, 0x3ff, 0x0, 0x3ff, 0x0, 0x3ff,},
-		{ 0x40, 0x3ac, 0x40, 0x3ac, 0x40, 0x3ac,},
 	},
 };
 
@@ -3417,7 +3369,7 @@ static int pp_ad_calc_bl(struct msm_fb_data_type *mfd, int bl_in, int *bl_out,
 	}
 
 	if (!ad->bl_mfd || !ad->bl_mfd->panel_info ||
-		ad->bl_att_lut == NULL) {
+		!ad->bl_att_lut) {
 		pr_err("Invalid ad info: bl_mfd = 0x%pK, ad->bl_mfd->panel_info = 0x%pK, bl_att_lut = 0x%pK\n",
 			ad->bl_mfd,
 			(!ad->bl_mfd) ? NULL : ad->bl_mfd->panel_info,
@@ -4129,8 +4081,7 @@ int mdss_mdp_igc_lut_config(struct msm_fb_data_type *mfd,
 		if (config->len != IGC_LUT_ENTRIES) {
 			pr_err("invalid len for IGC table for read %d\n",
 			       config->len);
-			ret = -EINVAL;
-			goto igc_config_exit;
+			return -EINVAL;
 		}
 		ret = pp_get_dspp_num(disp_num, &dspp_num);
 		if (ret) {
@@ -4196,8 +4147,7 @@ clock_off:
 		if (config->len != IGC_LUT_ENTRIES) {
 			pr_err("invalid len for IGC table for write %d\n",
 			       config->len);
-			ret = -EINVAL;
-			goto igc_config_exit;
+			return -EINVAL;
 		}
 		if (copy_from_kernel) {
 			memcpy(&mdss_pp_res->igc_lut_c0c1[disp_num][0],
@@ -6970,7 +6920,7 @@ static int is_valid_calib_dspp_addr(char __iomem *ptr)
 			ret = MDP_PP_OPS_READ | MDP_PP_OPS_WRITE;
 			break;
 		/* Dither enable/disable */
-		} else if (ptr == base + MDSS_MDP_REG_DSPP_DITHER_DEPTH) {
+		} else if ((ptr == base + MDSS_MDP_REG_DSPP_DITHER_DEPTH)) {
 			ret = MDP_PP_OPS_READ | MDP_PP_OPS_WRITE;
 			break;
 		/* Six zone and mem color */

@@ -1,36 +1,24 @@
-name: Build
+name: Build lineage-19.1 (upstream main snapshot)
 
 # ==============================================================================
-# 步步高 S5（sdm660 / Linux 4.4.302，机型 H7000）内核构建
+# 步步高 S5（H7000）—— 对方仓库 main（“标准内核”，Linux 4.4.153-perf）编译验证
 # ------------------------------------------------------------------------------
-# 产出：kernel + 可直接刷入的 AnyKernel3 zip，只作为 Actions artifact 上传，
-#       不创建 Release、不打 tag。
+# 本分支是从 loveElysia123456/android_kernel_eebbk_sdm660 的 main 分支
+# (b844d87408b2) 原样检出的“拼接内核”快照，用于验证它能否编译通过。
 #
-# 相对旧版的修正（旧版从未跑通过，Actions 里 0 次运行记录）：
-#   1. 旧版把 DTB_NAMES 当环境变量导出，但 arch/arm64/boot/Makefile 里的
-#      DTB_NAMES 是从 CONFIG_BUILD_ARM64_APPENDED_DTB_IMAGE_NAMES 派生的，
-#      不是读环境变量 —— 那行 export 完全无效，删掉。
-#   2. 旧版 ccache action 的 max-size 写成了 "2G --depth 1 source"，
-#      把 shell 参数塞进了 YAML 字段，ccache 会拿到非法值。
-#   3. 旧版先 clone 工具链再 clone 源码，而 workflow 本身已经 checkout 过
-#      一次仓库（1.3GB），等于白拉两遍。改成直接用 checkout 出来的源码。
-#   4. 旧版没有配置断言：config 合并后被 Kconfig 静默丢弃的选项无人发现。
-#      现在对 BPF 关键项做显式校验。
-#   5. 旧版没装 dtc/bison/flex 之类的构建期依赖的版本约束，也没校验产物。
+# 与 lineage-18.1 工作流不同：完全按照对方 README 的方式构建 ——
+#   Android AArch64 GCC 4.9（aarch64-linux-android- 前缀）
+#   + arch/arm64/configs/h7000_defconfig 整份配置
+#   + make Image.gz
+#
+# 只上传产物/日志，不创建 Release、不打 tag。
 # ==============================================================================
 
 on:
-  workflow_call:
   workflow_dispatch:
-    inputs:
-      make_anykernel:
-        description: '打包 AnyKernel3 刷机 zip'
-        required: false
-        type: boolean
-        default: true
   push:
     branches:
-      - lineage-18.1
+      - lineage-19.1
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -40,18 +28,14 @@ permissions:
   contents: read
 
 env:
-  # 这套预编译工具链的交叉前缀是 aarch64-buildroot-linux-gnu-（buildroot 风格），
-  # 不是发行版那种 aarch64-linux-gnu-。两者不通用，写错会 "No such file or directory"。
-  # 注意：必须用 gcc-9 这套，不能用发行版自带的 gcc-13，原因见获取工具链那一步。
-  CROSS_COMPILE: aarch64-buildroot-linux-gnu-
   ARCH: arm64
-  DEFCONFIG_FRAGMENTS: vendor/eebbk/H7000.config vendor/eebbk/sdm660-common.config
-  GCC_URL: https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-gnu-9.3
+  CROSS_COMPILE: aarch64-linux-android-
+  GCC_URL: https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9
   GCC_BRANCH: lineage-19.1
 
 jobs:
   build:
-    name: Build H7000 kernel
+    name: Build H7000 kernel (upstream main snapshot)
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
@@ -66,19 +50,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential bc bison flex libssl-dev libelf-dev \
             device-tree-compiler lz4 xz-utils zstd zip unzip \
-            python3 libc6-dev-i386
+            python3 python-is-python3 libc6-dev-i386
 
-      - name: 获取 gcc-9 交叉工具链
+      - name: 获取 Android GCC 4.9 交叉工具链
         run: |
           set -euo pipefail
-          # 为什么不用 ubuntu-22.04 自带的 gcc-13：
-          #   drivers/staging/qcacld-3.0/Kbuild 里是无条件 `-Werror`，
-          #   gcc-13 对 qcacld 报的 statement with no effect
-          #   （hdd_cfg_print_action_oui 展开成 (0)）是 gcc-9 不报的新警告，
-          #   直接让 drivers/staging 整个编不过。
-          #   这是工具链版本不匹配，不是内核代码的问题 —— 用发行版 gcc 去
-          #   编 4.4 内核本来就不受支持，压警告只会掩盖真问题。
-          git clone --depth 1 -b "${GCC_BRANCH}" "${GCC_URL}" "${GITHUB_WORKSPACE}/gcc"
+          git clone --depth 1 -b "${GCC_BRANCH}" "${GCC_URL}.git" "${GITHUB_WORKSPACE}/gcc"
           "${GITHUB_WORKSPACE}/gcc/bin/${CROSS_COMPILE}gcc" --version | head -1
           echo "${GITHUB_WORKSPACE}/gcc/bin" >> "${GITHUB_PATH}"
 
@@ -88,117 +65,42 @@ jobs:
           make --version | head -1
           dtc --version
 
-      - name: 设置 ccache
-        uses: hendrikmuhs/ccache-action@v1.2
-        with:
-          # key 里不带分支名：换分支/改默认分支后不会整块失效
-          key: h7000-sdm660-4.4
-          max-size: 2G
-          verbose: 1
-
-      - name: 合并 defconfig
+      - name: 准备 .config（h7000_defconfig + olddefconfig）
         run: |
           set -euo pipefail
-          make -j"$(nproc)" \
-            O=out \
-            sdm660-perf_defconfig ${DEFCONFIG_FRAGMENTS}
-          test -f out/.config
-
-      - name: 校验 BPF 关键配置
-        run: |
-          set -euo pipefail
-
-          # 这些必须真的是 =y。fragment 里的选项如果依赖不满足，
-          # Kconfig 会静默丢掉，光看 fragment 文件是看不出来的。
-          for sym in \
-              BPF_SYSCALL BPF_JIT BPF_JIT_ALWAYS_ON \
-              CGROUP_BPF NET_CLS_BPF NET_ACT_BPF \
-              NETFILTER_XT_MATCH_BPF \
-              KPROBES KPROBE_EVENT BPF_EVENTS; do
-            v="$(grep -E "^CONFIG_${sym}=" out/.config | head -1 || true)"
-            case "${v}" in
-              "CONFIG_${sym}=y") echo "  OK   ${sym}=y" ;;
-              *) echo "::error::BPF 关键配置缺失: ${sym} 实际为 '${v:-未设置}'"; exit 1 ;;
-            esac
+          mkdir -p out
+          cp arch/arm64/configs/h7000_defconfig out/.config
+          make O=out ARCH=arm64 olddefconfig
+          echo "--- 关键配置 ---"
+          for sym in MACH_EEBBK_H7000 MACH_EEBBK_SDM660 QPNP_FG_GEN3 QPNP_SMB2 BUILD_ARM64_APPENDED_DTB_IMAGE; do
+            grep -E "^CONFIG_${sym}=" out/.config || echo "  (未设置) ${sym}"
           done
 
-          # 非特权 BPF 必须保持可用。若被置 y，内核会把
-          # unprivileged_bpf_disabled 设成 2，netd/netbpfload 的 bpf()
-          # 会 -EPERM（本机 SELinux policy 没定义 capability2 的 bpf 权限，
-          # CAP_BPF 那条路同样走不通）。
-          if grep -q '^CONFIG_BPF_UNPRIV_DEFAULT_OFF=y' out/.config; then
-            echo "::error::BPF_UNPRIV_DEFAULT_OFF=y 会让 netbpfload 的 bpf() 失败"
-            exit 1
-          else
-            echo "  OK   BPF_UNPRIV_DEFAULT_OFF 未启用"
-          fi
-
-          # uprobes 在本树的 arm64 上根本不支持（没有 ARCH_SUPPORTS_UPROBES），
-          # 若有人把 CONFIG_UPROBES 写进 fragment，它会被静默丢弃 —— 这里显式说明。
-          if grep -q '^CONFIG_UPROBES=y' out/.config; then
-            echo "  OK   UPROBES 已启用"
-          else
-            echo "  --   UPROBES 未启用（本树 arm64 不支持，属预期）"
-          fi
-
-      - name: 校验 DTB 目标存在
-        run: |
-          set -euo pipefail
-          # 机型的 dtb 由 CONFIG_MACH_EEBBK_H7000 控制，CI 里先确认它真的生效，
-          # 否则编到最后 Image.gz-dtb 会缺 dtb。
-          grep -q '^CONFIG_MACH_EEBBK_H7000=y' out/.config \
-            || { echo "::error::CONFIG_MACH_EEBBK_H7000 未启用，H7000 dtb 不会被编译"; exit 1; }
-          grep -q '^CONFIG_BUILD_ARM64_APPENDED_DTB_IMAGE=y' out/.config \
-            || { echo "::error::未开启 APPENDED_DTB_IMAGE，不会产出 Image.gz-dtb"; exit 1; }
-          echo "  OK   H7000 dtb 与 Image.gz-dtb 均已配置"
-
-      - name: 编译内核
+      - name: 编译内核 Image.gz
         run: |
           set -euo pipefail
           export KBUILD_BUILD_HOST=GitHub-Actions
           export KBUILD_BUILD_USER="$(echo '${{ github.actor }}' | tr -cd '[:alnum:]' | cut -c1-16)"
-          make -j"$(nproc)" O=out \
-            CC="ccache ${CROSS_COMPILE}gcc" \
-            Image.gz-dtb 2>&1 | tee build.log
-          test -f out/arch/arm64/boot/Image.gz-dtb \
-            || { echo "::error::未产出 Image.gz-dtb"; exit 1; }
+          make -j"$(nproc)" O=out ARCH=arm64 \
+            Image.gz 2>&1 | tee build.log
+          test -f out/arch/arm64/boot/Image.gz || { echo "::error::未产出 Image.gz"; exit 1; }
           ls -lh out/arch/arm64/boot/
-          ccache -s || true
 
-      - name: 收集内核模块
+      - name: 收集产物与日志
+        if: always()
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          cp out/arch/arm64/boot/Image.gz-dtb artifacts/
-          cp out/.config artifacts/config
-          find out -name '*.ko' -exec cp -v {} artifacts/ \; || true
-          ls -lh artifacts/
+          cp out/.config artifacts/config 2>/dev/null || true
+          cp build.log artifacts/ 2>/dev/null || true
+          find out/arch/arm64/boot -maxdepth 1 -type f \( -name 'Image*' -o -name '*.dtb' \) -exec cp -v {} artifacts/ \; 2>/dev/null || true
+          ls -lh artifacts/ || true
 
-      - name: 打包 AnyKernel3
-        if: ${{ github.event_name != 'workflow_dispatch' || inputs.make_anykernel }}
-        run: |
-          set -euo pipefail
-          # 只取上游的安装器文件（META-INF/tools），anykernel.sh 用仓库里
-          # 自己维护的那份覆盖掉 —— 上游那份是 tuna 的设备专用脚本，直接改
-          # 它靠 sed 太脆，而且上游随时会变。
-          git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git anykernel
-          rm -rf anykernel/.git
-          cp AnyKernel3/anykernel.sh anykernel/anykernel.sh
-          cp out/arch/arm64/boot/Image.gz-dtb anykernel/
-          (
-            cd anykernel
-            zip -r9 "../H7000-AnyKernel3-$(date +%Y%m%d).zip" . -x '*.git*'
-          )
-          ls -lh *.zip
-          unzip -l H7000-AnyKernel3-*.zip | head -20
-
-      - name: 上传产物
+      - name: 上传产物与日志
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: H7000-kernel-${{ github.sha }}
-          path: |
-            artifacts/
-            *.zip
-            build.log
+          name: lineage-19.1-upstream-main-${{ github.sha }}
+          path: artifacts/
           if-no-files-found: warn
           retention-days: 14

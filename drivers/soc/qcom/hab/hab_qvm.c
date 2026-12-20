@@ -1,4 +1,4 @@
-/* Copyright (c) 2016-2019, The Linux Foundation. All rights reserved.
+/* Copyright (c) 2016-2018, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -80,7 +80,7 @@ static irqreturn_t shm_irq_handler(int irq, void *_pchan)
 
 		if (status & 0xffff) {/*source bitmask indicator*/
 			rc = IRQ_HANDLED;
-			tasklet_hi_schedule(&dev->task);
+			tasklet_schedule(&dev->task);
 		}
 	}
 	return rc;
@@ -147,8 +147,9 @@ static int create_dispatcher(struct physical_channel *pchan)
 
 	pr_debug("request_irq: irq = %d, pchan name = %s",
 			dev->irq, pchan->name);
-	ret = request_irq(dev->irq, shm_irq_handler, IRQF_SHARED |
-			IRQF_NO_SUSPEND, pchan->name, pchan);
+	ret = request_irq(dev->irq, shm_irq_handler, IRQF_SHARED,
+		pchan->name, pchan);
+
 	if (ret)
 		pr_err("request_irq for %s failed: %d\n",
 			pchan->name, ret);

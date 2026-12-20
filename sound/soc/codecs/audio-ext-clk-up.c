@@ -588,7 +588,6 @@ err_clk:
 err_gpio:
 	gpio_free(clk_gpio);
 
-err:
 	return ret;
 }
 

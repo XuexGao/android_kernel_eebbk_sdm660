@@ -1,4 +1,4 @@
-/* Copyright (c) 2016-2019 The Linux Foundation. All rights reserved.
+/* Copyright (c) 2016-2017 The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -27,6 +27,11 @@
 #include "smb-reg.h"
 #include "smb-lib.h"
 #include "storm-watch.h"
+#include "h7000_chg_diag.h"
+
+static struct h7000_diag_table h7000_diag_batt_tbl;
+static struct h7000_diag_table h7000_diag_main_tbl;
+static bool h7000_diag_dumped_2900;
 #include <linux/pmic-voter.h>
 
 #define SMB2_DEFAULT_WPWR_UW	8000000
@@ -753,12 +758,34 @@ static int smb2_usb_main_set_prop(struct power_supply *psy,
 	int rc = 0;
 
 	switch (psp) {
-	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX: {
+		int old_hw = H7000_DIAG_NA;
+		int new_hw = H7000_DIAG_NA;
+
+		smblib_get_charge_param(chg, &chg->param.fv, &old_hw);
 		rc = smblib_set_charge_param(chg, &chg->param.fv, val->intval);
+		if (smblib_get_charge_param(chg, &chg->param.fv, &new_hw) < 0)
+			new_hw = H7000_DIAG_NA;
+		h7000_diag_log(&h7000_diag_main_tbl, chg,
+			H7000_DIAG_SRC_MAIN_SETTER, H7000_DIAG_PROP_FV,
+			old_hw, val->intval, true, rc, new_hw,
+			"main_fv_hw", false);
 		break;
-	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
+	}
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX: {
+		int old_hw = H7000_DIAG_NA;
+		int new_hw = H7000_DIAG_NA;
+
+		smblib_get_charge_param(chg, &chg->param.fcc, &old_hw);
 		rc = smblib_set_charge_param(chg, &chg->param.fcc, val->intval);
+		if (smblib_get_charge_param(chg, &chg->param.fcc, &new_hw) < 0)
+			new_hw = H7000_DIAG_NA;
+		h7000_diag_log(&h7000_diag_main_tbl, chg,
+			H7000_DIAG_SRC_MAIN_SETTER, H7000_DIAG_PROP_FCC,
+			old_hw, val->intval, true, rc, new_hw,
+			"main_fcc_hw", false);
 		break;
+	}
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
 		rc = smblib_set_icl_current(chg, val->intval);
 		break;
@@ -917,7 +944,6 @@ static int smb2_init_dc_psy(struct smb2 *chip)
  *************************/
 
 static enum power_supply_property smb2_batt_props[] = {
-	POWER_SUPPLY_PROP_CHARGING_ENABLED,
 	POWER_SUPPLY_PROP_INPUT_SUSPEND,
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_HEALTH,
@@ -967,9 +993,6 @@ static int smb2_batt_get_prop(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_PRESENT:
 		rc = smblib_get_prop_batt_present(chg, val);
-		break;
-	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
-		val->intval = !get_effective_result(chg->chg_disable_votable);
 		break;
 	case POWER_SUPPLY_PROP_INPUT_SUSPEND:
 		rc = smblib_get_prop_input_suspend(chg, val);
@@ -1051,13 +1074,9 @@ static int smb2_batt_get_prop(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
 	case POWER_SUPPLY_PROP_CYCLE_COUNT:
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+	case POWER_SUPPLY_PROP_CURRENT_NOW:
 	case POWER_SUPPLY_PROP_TEMP:
 		rc = smblib_get_prop_from_bms(chg, psp, val);
-		break;
-	case POWER_SUPPLY_PROP_CURRENT_NOW:
-		rc = smblib_get_prop_from_bms(chg, psp, val);
-		if (!rc)
-			val->intval *= (-1);
 		break;
 	case POWER_SUPPLY_PROP_FCC_STEPPER_ENABLE:
 		val->intval = chg->fcc_stepper_mode;
@@ -1083,9 +1102,6 @@ static int smb2_batt_set_prop(struct power_supply *psy,
 	struct smb_charger *chg = power_supply_get_drvdata(psy);
 
 	switch (prop) {
-	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
-		vote(chg->chg_disable_votable, USER_VOTER, !!!val->intval, 0);
-		break;
 	case POWER_SUPPLY_PROP_INPUT_SUSPEND:
 		rc = smblib_set_prop_input_suspend(chg, val);
 		break;
@@ -1098,35 +1114,65 @@ static int smb2_batt_set_prop(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_PARALLEL_DISABLE:
 		vote(chg->pl_disable_votable, USER_VOTER, (bool)val->intval, 0);
 		break;
-	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+	case POWER_SUPPLY_PROP_VOLTAGE_MAX: {
+		int old_fv = chg->batt_profile_fv_uv;
+		int rc_vote;
+
 		chg->batt_profile_fv_uv = val->intval;
-		vote(chg->fv_votable, BATT_PROFILE_VOTER, true, val->intval);
+		rc_vote = vote(chg->fv_votable, BATT_PROFILE_VOTER, true,
+				val->intval);
+		h7000_diag_log(&h7000_diag_batt_tbl, chg,
+			H7000_DIAG_SRC_BATT_SETTER, H7000_DIAG_PROP_FV,
+			old_fv, val->intval, true, rc_vote,
+			get_effective_result(chg->fv_votable),
+			"battery_set_fv", false);
 		break;
+	}
 	case POWER_SUPPLY_PROP_CHARGE_QNOVO_ENABLE:
 		rc = smblib_set_prop_charge_qnovo_enable(chg, val);
 		break;
-	case POWER_SUPPLY_PROP_VOLTAGE_QNOVO:
-		if (val->intval == -EINVAL) {
-			vote(chg->fv_votable, BATT_PROFILE_VOTER,
+	case POWER_SUPPLY_PROP_VOLTAGE_QNOVO: {
+		int old_fv = chg->batt_profile_fv_uv;
+		int rc_bp = 0;
+		bool restore = (val->intval == -EINVAL);
+
+		if (restore) {
+			rc_bp = vote(chg->fv_votable, BATT_PROFILE_VOTER,
 					true, chg->batt_profile_fv_uv);
 			vote(chg->fv_votable, QNOVO_VOTER, false, 0);
 		} else {
 			vote(chg->fv_votable, QNOVO_VOTER, true, val->intval);
-			vote(chg->fv_votable, BATT_PROFILE_VOTER, false, 0);
+			rc_bp = vote(chg->fv_votable, BATT_PROFILE_VOTER, false, 0);
 		}
+		h7000_diag_log(&h7000_diag_batt_tbl, chg,
+			H7000_DIAG_SRC_QNOVO, H7000_DIAG_PROP_QNOVO_FV,
+			old_fv, val->intval, restore, rc_bp,
+			get_effective_result(chg->fv_votable),
+			restore ? "qnovo_restore" : "qnovo_select", false);
 		break;
-	case POWER_SUPPLY_PROP_CURRENT_QNOVO:
+	}
+	case POWER_SUPPLY_PROP_CURRENT_QNOVO: {
+		int old_fcc = chg->batt_profile_fcc_ua;
+		int rc_bp = 0;
+		bool restore = (val->intval == -EINVAL);
+
 		vote(chg->pl_disable_votable, PL_QNOVO_VOTER,
 			val->intval != -EINVAL && val->intval < 2000000, 0);
-		if (val->intval == -EINVAL) {
-			vote(chg->fcc_votable, BATT_PROFILE_VOTER,
+		if (restore) {
+			rc_bp = vote(chg->fcc_votable, BATT_PROFILE_VOTER,
 					true, chg->batt_profile_fcc_ua);
 			vote(chg->fcc_votable, QNOVO_VOTER, false, 0);
 		} else {
 			vote(chg->fcc_votable, QNOVO_VOTER, true, val->intval);
-			vote(chg->fcc_votable, BATT_PROFILE_VOTER, false, 0);
+			rc_bp = vote(chg->fcc_votable, BATT_PROFILE_VOTER, false, 0);
 		}
+		h7000_diag_log(&h7000_diag_batt_tbl, chg,
+			H7000_DIAG_SRC_QNOVO, H7000_DIAG_PROP_QNOVO_FCC,
+			old_fcc, val->intval, restore, rc_bp,
+			get_effective_result(chg->fcc_votable),
+			restore ? "qnovo_restore" : "qnovo_select", false);
 		break;
+	}
 	case POWER_SUPPLY_PROP_STEP_CHARGING_ENABLED:
 		chg->step_chg_enabled = !!val->intval;
 		break;
@@ -1137,10 +1183,23 @@ static int smb2_batt_set_prop(struct power_supply *psy,
 				chg->sw_jeita_enabled = !!val->intval;
 		}
 		break;
-	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
+	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX: {
+		int old_fcc = chg->batt_profile_fcc_ua;
+		int rc_vote;
+		bool dump;
+
 		chg->batt_profile_fcc_ua = val->intval;
-		vote(chg->fcc_votable, BATT_PROFILE_VOTER, true, val->intval);
+		rc_vote = vote(chg->fcc_votable, BATT_PROFILE_VOTER, true,
+				val->intval);
+		dump = h7000_diag_should_dump_2900(old_fcc, val->intval,
+				&h7000_diag_dumped_2900);
+		h7000_diag_log(&h7000_diag_batt_tbl, chg,
+			H7000_DIAG_SRC_BATT_SETTER, H7000_DIAG_PROP_FCC,
+			old_fcc, val->intval, true, rc_vote,
+			get_effective_result(chg->fcc_votable),
+			dump ? "battery_set_fcc_2900" : "battery_set_fcc", dump);
 		break;
+	}
 	case POWER_SUPPLY_PROP_SET_SHIP_MODE:
 		/* Not in ship mode as long as the device is active */
 		if (!val->intval)
@@ -1170,7 +1229,6 @@ static int smb2_batt_prop_is_writeable(struct power_supply *psy,
 		enum power_supply_property psp)
 {
 	switch (psp) {
-	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
 	case POWER_SUPPLY_PROP_INPUT_SUSPEND:
 	case POWER_SUPPLY_PROP_SYSTEM_TEMP_LEVEL:
 	case POWER_SUPPLY_PROP_CAPACITY:
@@ -1553,10 +1611,23 @@ static int smb2_init_hw(struct smb2 *chip)
 		DEFAULT_VOTER, chip->dt.no_battery, 0);
 	vote(chg->dc_suspend_votable,
 		DEFAULT_VOTER, chip->dt.no_battery, 0);
-	vote(chg->fcc_votable,
-		BATT_PROFILE_VOTER, true, chg->batt_profile_fcc_ua);
-	vote(chg->fv_votable,
-		BATT_PROFILE_VOTER, true, chg->batt_profile_fv_uv);
+	{
+		int rc_fcc = vote(chg->fcc_votable,
+			BATT_PROFILE_VOTER, true, chg->batt_profile_fcc_ua);
+		int rc_fv = vote(chg->fv_votable,
+			BATT_PROFILE_VOTER, true, chg->batt_profile_fv_uv);
+
+		h7000_diag_log(&h7000_diag_batt_tbl, chg,
+			H7000_DIAG_SRC_INIT, H7000_DIAG_PROP_FCC,
+			H7000_DIAG_NA, chg->batt_profile_fcc_ua, true, rc_fcc,
+			get_effective_result(chg->fcc_votable),
+			"init_profile_vote", false);
+		h7000_diag_log(&h7000_diag_batt_tbl, chg,
+			H7000_DIAG_SRC_INIT, H7000_DIAG_PROP_FV,
+			H7000_DIAG_NA, chg->batt_profile_fv_uv, true, rc_fv,
+			get_effective_result(chg->fv_votable),
+			"init_profile_vote", false);
+	}
 	vote(chg->dc_icl_votable,
 		DEFAULT_VOTER, true, chip->dt.dc_icl_ua);
 	vote(chg->hvdcp_disable_votable_indirect, PD_INACTIVE_VOTER,

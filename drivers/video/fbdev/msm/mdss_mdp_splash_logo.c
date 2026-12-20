@@ -1,4 +1,4 @@
-/* Copyright (c) 2013-2020, The Linux Foundation. All rights reserved.
+/* Copyright (c) 2013-2015, 2017, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -243,13 +243,55 @@ void mdss_mdp_release_splash_pipe(struct msm_fb_data_type *mfd)
  * free this memory ourselves using the
  * free_reeserved_page() function.
  */
+/* DFPS 重叠区域裁剪：仅缩小释放范围，splash_mem_size（显示映射）保持不变 */
+static void mdss_mdp_splash_free_range(u32 addr, u32 size,
+				       u32 *out_addr, u32 *out_size)
+{
+	struct device_node *dn;
+	const u32 *a;
+	u64 sz = 0, dfps = 0;
+
+	*out_addr = addr;
+	*out_size = size;
+	dn = of_find_node_by_name(NULL, "dfps_data_mem");
+	if (!dn) {
+		pr_warn("splash free: dfps_data_mem node not found, fallback to full range %x+%x\n",
+			addr, size);
+		return;
+	}
+	a = of_get_address(dn, 0, &sz, NULL);
+	if (!a) {
+		pr_warn("splash free: dfps address missing, fallback to full range %x+%x\n",
+			addr, size);
+		of_node_put(dn);
+		return;
+	}
+	dfps = of_read_ulong(a, 2);
+	of_node_put(dn);
+	if (dfps > (u64)addr && dfps < (u64)addr + size)
+		*out_size = (u32)(dfps - addr);
+	pr_info("splash free clip: splash=%x+%x end=%x dfps=%llx+%llx release=%x+%x end=%x\n",
+		addr, size, addr + size, dfps, sz,
+		*out_addr, *out_size, *out_addr + *out_size);
+}
+
 void mdss_free_bootmem(u32 mem_addr, u32 size)
 {
 	unsigned long pfn_start, pfn_end, pfn_idx;
+	unsigned long skipped = 0;
 	pfn_start = mem_addr >> PAGE_SHIFT;
 	pfn_end = (mem_addr + size) >> PAGE_SHIFT;
-	for (pfn_idx = pfn_start; pfn_idx < pfn_end; pfn_idx++)
+	for (pfn_idx = pfn_start; pfn_idx < pfn_end; pfn_idx++) {
+		/* 已被复用/非 reserved 的页不再二次释放 */
+		if (!PageReserved(pfn_to_page(pfn_idx))) {
+			skipped++;
+			continue;
+		}
 		free_reserved_page(pfn_to_page(pfn_idx));
+	}
+	if (skipped)
+		pr_info("splash free: skipped %lu non-reserved pages (addr=%x size=%x)\n",
+			skipped, mem_addr, size);
 }
 
 int mdss_mdp_splash_cleanup(struct msm_fb_data_type *mfd,
@@ -275,10 +317,11 @@ int mdss_mdp_splash_cleanup(struct msm_fb_data_type *mfd,
 		if (mfd->splash_info.iommu_dynamic_attached &&
 			use_borderfill) {
 			mdss_mdp_splash_unmap_splash_mem(mfd);
-			memblock_free(mdp5_data->splash_mem_addr,
-					mdp5_data->splash_mem_size);
-			mdss_free_bootmem(mdp5_data->splash_mem_addr,
-					mdp5_data->splash_mem_size);
+			u32 fa, fs;
+			mdss_mdp_splash_free_range(mdp5_data->splash_mem_addr,
+				mdp5_data->splash_mem_size, &fa, &fs);
+			memblock_free(fa, fs);
+			mdss_free_bootmem(fa, fs);
 		}
 		goto end;
 	}
@@ -286,9 +329,8 @@ int mdss_mdp_splash_cleanup(struct msm_fb_data_type *mfd,
 	/* 1-to-1 mapping */
 	mdss_mdp_splash_iommu_attach(mfd);
 
-	if ((use_borderfill && mdp5_data->handoff &&
-		!mfd->splash_info.iommu_dynamic_attached) ||
-		mfd->force_null_commit) {
+	if (use_borderfill && mdp5_data->handoff &&
+		!mfd->splash_info.iommu_dynamic_attached) {
 		/*
 		 * Set up border-fill on the handed off pipes.
 		 * This is needed to ensure that there are no memory
@@ -327,10 +369,11 @@ int mdss_mdp_splash_cleanup(struct msm_fb_data_type *mfd,
 	if (mdp5_data->splash_mem_addr &&
 		!mfd->splash_info.iommu_dynamic_attached) {
 		/* Give back the reserved memory to the system */
-		memblock_free(mdp5_data->splash_mem_addr,
-					mdp5_data->splash_mem_size);
-		mdss_free_bootmem(mdp5_data->splash_mem_addr,
-					mdp5_data->splash_mem_size);
+		u32 fa, fs;
+		mdss_mdp_splash_free_range(mdp5_data->splash_mem_addr,
+				mdp5_data->splash_mem_size, &fa, &fs);
+		memblock_free(fa, fs);
+		mdss_free_bootmem(fa, fs);
 	}
 
 	mdss_mdp_footswitch_ctrl_splash(0);
@@ -418,11 +461,8 @@ static int mdss_mdp_splash_kickoff(struct msm_fb_data_type *mfd,
 	}
 
 	req = kzalloc(sizeof(struct mdp_overlay), GFP_KERNEL);
-	if (!req) {
-		pr_err("fail allocate memory\n");
-		ret = -ENOMEM;
-		goto end;
-	}
+	if (!req)
+		return -ENOMEM;
 
 	/*
 	 * use single pipe for
@@ -711,10 +751,11 @@ error:
 	if (!rc && !mfd->panel_info->cont_splash_enabled &&
 		mdp5_mdata->splash_mem_addr) {
 		pr_debug("mem reservation not reqd if cont splash disabled\n");
-		memblock_free(mdp5_mdata->splash_mem_addr,
-					mdp5_mdata->splash_mem_size);
-		mdss_free_bootmem(mdp5_mdata->splash_mem_addr,
-					mdp5_mdata->splash_mem_size);
+		u32 fa, fs;
+		mdss_mdp_splash_free_range(mdp5_mdata->splash_mem_addr,
+				mdp5_mdata->splash_mem_size, &fa, &fs);
+		memblock_free(fa, fs);
+		mdss_free_bootmem(fa, fs);
 	} else if (rc && mfd->panel_info->cont_splash_enabled) {
 		pr_err("no rsvd mem found in DT for splash screen\n");
 	} else {
