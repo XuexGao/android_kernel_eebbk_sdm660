@@ -23,7 +23,7 @@ on:
       - lineage-19.1-bakasu
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.variant }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
