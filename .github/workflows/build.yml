@@ -115,7 +115,8 @@ jobs:
                        KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG \
                        KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
                        KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
-                       KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do
+                       KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP \
+                       KSU_SUSFS_PRIORITY_UID_FILTER; do
               v="$(grep -E "^CONFIG_${sym}=" out/.config | head -1 || true)"
               [ "$v" = "CONFIG_${sym}=y" ] \
                 || { echo "::error::bakasu 变体缺少 ${sym}=y（实际 '$v'）"; exit 1; }
