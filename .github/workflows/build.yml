@@ -135,26 +135,46 @@ jobs:
           # 与变体无关的公共断言
           grep -q '^CONFIG_MACH_EEBBK_H7000=y' out/.config \
             || { echo "::error::MACH_EEBBK_H7000 未启用"; exit 1; }
-          # 必须产出带 DTB 拼接的 Image.gz-dtb，AK3 刷的就是它
-          grep -q '^CONFIG_BUILD_ARM64_APPENDED_DTB_IMAGE=y' out/.config \
-            || { echo "::error::未启用 BUILD_ARM64_APPENDED_DTB_IMAGE，不会有 Image.gz-dtb"; exit 1; }
-          grep -q '^CONFIG_IMG_GZ_DTB=y' out/.config \
-            || { echo "::error::未启用 IMG_GZ_DTB"; exit 1; }
-          echo "  OK   Image.gz-dtb 已配置"
+          # Image.gz-dtb 由本工作流自己拼（内核 gzip + 原厂 DTB 集合），
+          # 所以这里只确认 gzip 内核会产出，不再依赖内核自带的
+          # BUILD_ARM64_APPENDED_DTB_IMAGE（那条路只会拼进 1 个 eebbk DTB）。
+          grep -q '^CONFIG_KERNEL_GZIP=y' out/.config \
+            || echo "  --   未显式启用 KERNEL_GZIP，沿用默认压缩，后续按实际产物校验"
 
-      - name: 编译内核 Image.gz-dtb
+      - name: 编译内核 Image.gz
         run: |
           set -euo pipefail
           export KBUILD_BUILD_HOST=GitHub-Actions
           export KBUILD_BUILD_USER="$(echo '${{ github.actor }}' | tr -cd '[:alnum:]' | cut -c1-16)"
-          # Image.gz-dtb 目标会先编 vmlinux → Image → Image.gz，
-          # 再依赖 dtbs 编出 sda660-mtp-H7000.dtb，最后把两者 cat 到一起。
+          # 只编 Image.gz（含 vmlinux → Image → Image.gz）。
+          # 不直接用内核自带的 Image.gz-dtb 目标：本树开了
+          # CONFIG_MACH_EEBBK_SDM660 后 qcom/Makefile 只保留 eebbk 子目录，
+          # dtbs 只会产出 sda660-mtp-H7000.dtb 这一个 DTB；而原厂 boot 的
+          # kernel 区是 gzip(Image) + 31 个通用 SDM/SDA660 DTB。用只带 1 个
+          # DTB 的镜像替换会导致 bootloader 按 msm-id/board-id 匹配 DTB 时
+          # 找不到合适的，开机 logo 后就黑屏。所以这里分开处理：先编内核，
+          # 再拼接原厂那份 DTB 集合（见下一步）。
           make -j"$(nproc)" O=out ARCH=arm64 \
-            Image.gz-dtb 2>&1 | tee build.log
-          test -f out/arch/arm64/boot/Image.gz-dtb \
-            || { echo "::error::未产出 Image.gz-dtb"; exit 1; }
+            Image.gz 2>&1 | tee build.log
+          test -f out/arch/arm64/boot/Image.gz \
+            || { echo "::error::未产出 Image.gz"; exit 1; }
           ls -lh out/arch/arm64/boot/
-          ls -lh out/arch/arm64/boot/dts/qcom/eebbk/ 2>/dev/null || true
+
+      - name: 拼接 Image.gz-dtb（内核 + 原厂 DTB 集合）
+        run: |
+          set -euo pipefail
+          GZ=out/arch/arm64/boot/Image.gz
+          OUT=out/arch/arm64/boot/Image.gz-dtb
+          DTBXZ=AnyKernel3/prebuilt/h7000-stock-dtbs.bin.xz
+          [ -s "$GZ" ] || { echo "::error::缺少 Image.gz"; exit 1; }
+          [ -s "$DTBXZ" ] || { echo "::error::缺少 $DTBXZ"; exit 1; }
+          xz -t "$DTBXZ"
+          # 原厂 boot 的 kernel 区结构：gzip(Image) 紧接 31 个连续 DTB
+          xz -dc "$DTBXZ" > /tmp/stock-dtbs.bin
+          cat "$GZ" /tmp/stock-dtbs.bin > "$OUT"
+          echo "Image.gz      $(stat -c%s "$GZ")"
+          echo "stock DTBs    $(stat -c%s /tmp/stock-dtbs.bin)"
+          echo "Image.gz-dtb  $(stat -c%s "$OUT")"
 
       - name: 校验 Image.gz-dtb 内嵌 DTB
         run: |
@@ -162,26 +182,33 @@ jobs:
           IMG=out/arch/arm64/boot/Image.gz-dtb
           [ -s "$IMG" ] || { echo "::error::Image.gz-dtb 不存在或为空"; exit 1; }
           python3 - "$IMG" <<'PYEOF'
-          import struct, sys, re
+          import struct, sys, re, zlib
           path = sys.argv[1]
           data = open(path, 'rb').read()
           # gzip 头 1f 8b
           if data[:2] != b'\x1f\x8b':
               sys.exit('Image.gz-dtb 不是以 gzip 流开头')
-          # 在文件中搜索 FDT magic d00dfeed（大端）
+          # 用 zlib 精确切出 gzip 流的长度，后面必须全是连续 DTB
+          dz = zlib.decompressobj(16 + zlib.MAX_WBITS)
+          img = dz.decompress(data)
+          rest = dz.unused_data
+          print(f'  gzip 内核: 解压 {len(img)} 字节，DTB 区 {len(rest)} 字节')
           magic = bytes.fromhex('d00dfeed')
-          idxs = [m.start() for m in re.finditer(re.escape(magic), data)]
-          if not idxs:
-              sys.exit('Image.gz-dtb 里找不到 DTB（FDT magic）')
-          ok = False
-          for idx in idxs:
-              if idx + 8 <= len(data):
-                  total = struct.unpack('>I', data[idx+4:idx+8])[0]
-                  if idx + total == len(data):
-                      print(f'  OK   末尾内嵌 DTB: offset={idx} totalsize={total} file={len(data)}')
-                      ok = True
-          if not ok:
-              sys.exit('找到 FDT magic 但没有任何一个正好结束在文件末尾')
+          pos = 0
+          cnt = 0
+          while pos < len(rest):
+              if rest[pos:pos+4] != magic:
+                  sys.exit(f'DTB 区在偏移 {pos} 处不是 FDT magic')
+              sz = struct.unpack('>I', rest[pos+4:pos+8])[0]
+              if sz <= 0 or pos + sz > len(rest):
+                  sys.exit(f'DTB 大小异常: offset={pos} size={sz}')
+              pos += sz
+              cnt += 1
+          if pos != len(rest):
+              sys.exit('DTB 区解析结尾与文件尾不一致')
+          print(f'  OK   DTB 区共 {cnt} 个连续 DTB，正好铺满到文件尾')
+          if cnt < 2:
+              sys.exit(f'DTB 只找到 {cnt} 个，与原厂结构不符（应为一整套）')
           PYEOF
 
       - name: 校验 BakaSU 内建符号
@@ -217,6 +244,7 @@ jobs:
         run: |
           set -euo pipefail
           IMG=out/arch/arm64/boot/Image.gz-dtb
+          DTBXZ=AnyKernel3/prebuilt/h7000-stock-dtbs.bin.xz
           [ -s "$IMG" ] || { echo "::error::没有 Image.gz-dtb 可打包"; exit 1; }
           # 只取上游的安装器文件（META-INF/tools），anykernel.sh 用仓库里
           # 自己维护的那份覆盖掉 —— 上游那份是 tuna 的设备专用脚本，直接改
@@ -243,11 +271,40 @@ jobs:
           unzip -l artifacts/H7000-AnyKernel3-${{ matrix.variant }}-*.zip | head -25
           # 自检 zip 里该有的都在
           ZIPFILE="$(ls artifacts/H7000-AnyKernel3-${{ matrix.variant }}-*.zip)"
-          for member in anykernel.sh Image.gz-dtb META-INF/com/google/android/update-binary tools/ak3-core.sh tools/magiskboot; do
+          for member in anykernel.sh Image.gz-dtb META-INF/com/google/android/update-binary \
+                        META-INF/com/google/android/updater-script tools/ak3-core.sh tools/magiskboot; do
             unzip -l "$ZIPFILE" | grep -q " ${member}$" \
               || { echo "::error::AK3 zip 缺少 ${member}"; exit 1; }
           done
           echo "  OK   AK3 zip 结构完整"
+          # zip 里那份 Image.gz-dtb 必须和编出来的是同一份，且 DTB 数量与原厂一致
+          rm -rf /tmp/zipchk && mkdir -p /tmp/zipchk
+          unzip -o -q "$ZIPFILE" Image.gz-dtb -d /tmp/zipchk
+          cmp -s /tmp/zipchk/Image.gz-dtb "$IMG" \
+            || { echo "::error::zip 内 Image.gz-dtb 与构建产物不一致"; exit 1; }
+          python3 - /tmp/zipchk/Image.gz-dtb "$DTBXZ" <<'PYEOF'
+          import struct, sys, zlib, lzma
+          img = open(sys.argv[1], 'rb').read()
+          if img[:2] != b'\x1f\x8b':
+              sys.exit('zip 内 Image.gz-dtb 不是 gzip 开头')
+          dz = zlib.decompressobj(16 + zlib.MAX_WBITS)
+          dz.decompress(img)
+          rest = dz.unused_data
+          magic = bytes.fromhex('d00dfeed')
+          pos = cnt = 0
+          while pos < len(rest):
+              if rest[pos:pos+4] != magic:
+                  sys.exit(f'DTB 区偏移 {pos} 不是 FDT magic')
+              pos += struct.unpack('>I', rest[pos+4:pos+8])[0]
+              cnt += 1
+          ref = lzma.open(sys.argv[2]).read()
+          print(f'  zip 内 Image.gz-dtb: DTB {cnt} 个，DTB 区 {len(rest)} 字节')
+          if rest != ref:
+              sys.exit('zip 内 DTB 区与原厂 DTB 集合不一致')
+          print(f'  OK   DTB 区与原厂集合逐字节一致（{cnt} 个，{len(ref)} 字节）')
+          PYEOF
+          ( cd artifacts && sha256sum *.zip *.img 2>/dev/null > SHA256SUMS.txt || true )
+          cat artifacts/SHA256SUMS.txt 2>/dev/null || true
 
       - name: 上传产物与日志
         if: always()
