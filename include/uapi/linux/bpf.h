@@ -73,6 +73,14 @@ enum bpf_cmd {
 	BPF_PROG_LOAD,
 	BPF_OBJ_PIN,
 	BPF_OBJ_GET,
+	BPF_PROG_ATTACH,
+	BPF_PROG_DETACH,
+	/* queue/stack map 的存取命令。值 21/22 与上游一致（中间那些
+	 * PROG_TEST_RUN / *_GET_NEXT_ID / BTF 等 4.4 都还没有，显式赋值
+	 * 避免以后补前面几项时把这里挤歪）。
+	 */
+	BPF_MAP_LOOKUP_AND_DELETE_ELEM = 21,
+	BPF_MAP_FREEZE = 22,
 };
 
 enum bpf_map_type {
@@ -81,7 +89,34 @@ enum bpf_map_type {
 	BPF_MAP_TYPE_ARRAY,
 	BPF_MAP_TYPE_PROG_ARRAY,
 	BPF_MAP_TYPE_PERF_EVENT_ARRAY,
+	/*
+	 * 下面这些是 4.9 起才有的类型。枚举值必须与上游一致（用户态 libbpf /
+	 * 管理器按数值传 map_type），所以不能为了省事只加用到的那个。
+	 */
+	BPF_MAP_TYPE_PERCPU_HASH,
+	BPF_MAP_TYPE_PERCPU_ARRAY,
+	BPF_MAP_TYPE_STACK_TRACE,
+	BPF_MAP_TYPE_CGROUP_ARRAY,
+	BPF_MAP_TYPE_LRU_HASH,
+	BPF_MAP_TYPE_LRU_PERCPU_HASH,
+	BPF_MAP_TYPE_LPM_TRIE,
+	BPF_MAP_TYPE_QUEUE,
+	BPF_MAP_TYPE_STACK,
+	BPF_MAP_TYPE_ARRAY_OF_MAPS,
 };
+
+/* BPF_MAP_TYPE_LPM_TRIE 的 key 头部（用户可见 ABI） */
+struct bpf_lpm_trie_key {
+	__u32	prefixlen;	/* up to 32 for AF_INET, 128 for AF_INET6 */
+	__u8	data[0];	/* Arbitrary size */
+};
+
+/* flags for BPF_MAP_CREATE map_flags */
+#define BPF_F_NO_PREALLOC	(1U << 0)
+#define BPF_F_NO_COMMON_LRU	(1U << 1)
+#define BPF_F_RDONLY		(1U << 3)
+#define BPF_F_WRONLY		(1U << 4)
+
 
 enum bpf_prog_type {
 	BPF_PROG_TYPE_UNSPEC,
@@ -104,6 +139,9 @@ union bpf_attr {
 		__u32	key_size;	/* size of key in bytes */
 		__u32	value_size;	/* size of value in bytes */
 		__u32	max_entries;	/* max number of entries in a map */
+		__u32	map_flags;	/* prealloc or not */
+		/* map-in-map：指向内层 map 的 fd；其它类型不使用 */
+		__u32	inner_map_fd;
 	};
 
 	struct { /* anonymous struct used by BPF_MAP_*_ELEM commands */
@@ -140,7 +178,13 @@ enum bpf_func_id {
 	BPF_FUNC_unspec,
 	BPF_FUNC_map_lookup_elem, /* void *map_lookup_elem(&map, &key) */
 	BPF_FUNC_map_update_elem, /* int map_update_elem(&map, &key, &value, flags) */
-	BPF_FUNC_map_delete_elem, /* int map_delete_elem(&map, &key) */
+	BPF_FUNC_map_delete_elem,
+	/* queue/stack map 的 push/pop/peek（4.9 起）。值必须与上游一致，
+	 * 用户态 libbpf 按枚举值下 helper id。
+	 */
+	BPF_FUNC_map_push_elem,
+	BPF_FUNC_map_pop_elem,
+	BPF_FUNC_map_peek_elem, /* int map_delete_elem(&map, &key) */
 	BPF_FUNC_probe_read,      /* int bpf_probe_read(void *dst, int size, void *src) */
 	BPF_FUNC_ktime_get_ns,    /* u64 bpf_ktime_get_ns(void) */
 	BPF_FUNC_trace_printk,    /* int bpf_trace_printk(const char *fmt, int fmt_size, ...) */

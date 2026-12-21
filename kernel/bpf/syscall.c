@@ -46,6 +46,47 @@ void bpf_register_map_type(struct bpf_map_type_list *tl)
 	list_add(&tl->list_node, &bpf_map_types);
 }
 
+/*
+ * 4.9 起新增：在真正分配 map 之前先检查 memlock 限额。
+ * LPM trie 等实现会先调它，避免超限时才失败、又要回滚。
+ */
+/*
+ * 4.9 起抽出来的 map 内存分配：大块走 vmalloc，小块走 kmalloc。
+ * 统一用 __GFP_NOWARN|__GFP_NORETRY，避免内存紧张时触发 OOM killer ——
+ * map 创建失败是可接受的，OOM 不是。
+ */
+void *bpf_map_area_alloc(size_t size)
+{
+	const gfp_t flags = __GFP_NOWARN | __GFP_NORETRY | __GFP_ZERO;
+	void *area;
+
+	if (size <= (PAGE_SIZE << PAGE_ALLOC_COSTLY_ORDER)) {
+		area = kmalloc(size, GFP_USER | flags);
+		if (area != NULL)
+			return area;
+	}
+
+	return __vmalloc(size, GFP_KERNEL | flags, PAGE_KERNEL);
+}
+
+void bpf_map_area_free(void *area)
+{
+	kvfree(area);
+}
+
+int bpf_map_precharge_memlock(u32 pages)
+{
+	struct user_struct *user = get_current_user();
+	unsigned long memlock_limit, cur;
+
+	memlock_limit = rlimit(RLIMIT_MEMLOCK) >> PAGE_SHIFT;
+	cur = atomic_long_read(&user->locked_vm);
+	free_uid(user);
+	if (cur + pages > memlock_limit)
+		return -EPERM;
+	return 0;
+}
+
 static int bpf_map_charge_memlock(struct bpf_map *map)
 {
 	struct user_struct *user = get_current_user();
@@ -278,6 +319,8 @@ err_put:
 
 #define BPF_MAP_UPDATE_ELEM_LAST_FIELD flags
 
+static int map_push_elem(union bpf_attr *attr);
+
 static int map_update_elem(union bpf_attr *attr)
 {
 	void __user *ukey = u64_to_ptr(attr->key);
@@ -295,6 +338,13 @@ static int map_update_elem(union bpf_attr *attr)
 	map = __bpf_map_get(f);
 	if (IS_ERR(map))
 		return PTR_ERR(map);
+
+	/* QUEUE/STACK 没有 key，update 语义即 push */
+	if (map->map_type == BPF_MAP_TYPE_QUEUE ||
+	    map->map_type == BPF_MAP_TYPE_STACK) {
+		fdput(f);
+		return map_push_elem(attr);
+	}
 
 	err = -ENOMEM;
 	key = kmalloc(map->key_size, GFP_USER);
@@ -330,7 +380,106 @@ err_put:
 	return err;
 }
 
+#define BPF_MAP_LOOKUP_AND_DELETE_ELEM_LAST_FIELD value
+
 #define BPF_MAP_DELETE_ELEM_LAST_FIELD key
+
+
+/* queue/stack map 的 push：value 由用户态提供，不需要 key。
+ * 对 QUEUE/STACK 类型用 BPF_MAP_UPDATE_ELEM 调进来。
+ */
+static int map_push_elem(union bpf_attr *attr)
+{
+	void __user *uvalue = u64_to_ptr(attr->value);
+	int ufd = attr->map_fd;
+	struct bpf_map *map;
+	void *value;
+	struct fd f;
+	int err;
+
+	if (CHECK_ATTR(BPF_MAP_UPDATE_ELEM))
+		return -EINVAL;
+
+	f = fdget(ufd);
+	map = __bpf_map_get(f);
+	if (IS_ERR(map))
+		return PTR_ERR(map);
+
+	if (!(f.file->f_mode & FMODE_CAN_WRITE)) {
+		err = -EPERM;
+		goto err_put;
+	}
+
+	err = -ENOMEM;
+	value = kmalloc(map->value_size, GFP_USER | __GFP_NOWARN);
+	if (!value)
+		goto err_put;
+
+	if (copy_from_user(value, uvalue, map->value_size) != 0) {
+		err = -EFAULT;
+		goto free_value;
+	}
+
+	rcu_read_lock();
+	err = map->ops->map_push_elem(map, value, attr->flags);
+	rcu_read_unlock();
+
+free_value:
+	kfree(value);
+err_put:
+	fdput(f);
+	return err;
+}
+
+/* pop/peek：把元素取到用户态缓冲区。
+ * is_delete=true 表示 pop（取出并移除），false 表示 peek（只看不取）。
+ * CHECK_ATTR 用 ## 拼接 CMD##_LAST_FIELD，参数必须是字面量，
+ * pop/peek 共用 key/value 两个字段，统一按 LOOKUP_AND_DELETE_ELEM 校验。
+ */
+static int map_pop_elem(union bpf_attr *attr, bool is_delete)
+{
+	void __user *uvalue = u64_to_ptr(attr->value);
+	int ufd = attr->map_fd;
+	struct bpf_map *map;
+	void *value;
+	struct fd f;
+	int err;
+
+	if (CHECK_ATTR(BPF_MAP_LOOKUP_AND_DELETE_ELEM))
+		return -EINVAL;
+
+	f = fdget(ufd);
+	map = __bpf_map_get(f);
+	if (IS_ERR(map))
+		return PTR_ERR(map);
+
+	if (!(f.file->f_mode & FMODE_CAN_READ)) {
+		err = -EPERM;
+		goto err_put;
+	}
+
+	err = -ENOMEM;
+	value = kmalloc(map->value_size, GFP_USER | __GFP_NOWARN);
+	if (!value)
+		goto err_put;
+
+	rcu_read_lock();
+	if (is_delete)
+		err = map->ops->map_pop_elem(map, value);
+	else
+		err = map->ops->map_peek_elem(map, value);
+	rcu_read_unlock();
+
+	if (!err) {
+		if (copy_to_user(uvalue, value, map->value_size) != 0)
+			err = -EFAULT;
+	}
+
+	kfree(value);
+err_put:
+	fdput(f);
+	return err;
+}
 
 static int map_delete_elem(union bpf_attr *attr)
 {
@@ -728,6 +877,13 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 		break;
 	case BPF_MAP_GET_NEXT_KEY:
 		err = map_get_next_key(&attr);
+		break;
+	case BPF_MAP_LOOKUP_AND_DELETE_ELEM:
+		/* queue/stack map 的 pop */
+		err = map_pop_elem(&attr, true);
+		break;
+	case BPF_MAP_FREEZE:
+		err = -EINVAL;
 		break;
 	case BPF_PROG_LOAD:
 		err = bpf_prog_load(&attr);

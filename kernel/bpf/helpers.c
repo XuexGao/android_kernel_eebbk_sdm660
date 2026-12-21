@@ -92,6 +92,70 @@ const struct bpf_func_proto bpf_map_delete_elem_proto = {
 	.arg1_type	= ARG_CONST_MAP_PTR,
 	.arg2_type	= ARG_PTR_TO_MAP_KEY,
 };
+/* queue/stack map 的 push/pop/peek。
+ * 4.4 的 bpf_func_proto 没有 pkt_access 字段，BPF_CALL_n 宏也不存在，
+ * 因此按本文件已有风格写成 static u64 fn(u64 r1..r5)。
+ *
+ * pop/peek 的上游实现用 ARG_PTR_TO_UNINIT_MAP_VALUE（4.9 才有），
+ * 4.4 没有这个 arg 类型，退回 ARG_PTR_TO_MAP_VALUE：要求调用方先把栈上
+ * 目标区初始化。比上游略严，但语义安全。
+ */
+static u64 bpf_map_push_elem(u64 r1, u64 r2, u64 r3, u64 r4, u64 r5)
+{
+	struct bpf_map *map = (struct bpf_map *)(unsigned long)r1;
+	void *value = (void *)(unsigned long)r2;
+
+	WARN_ON_ONCE(!rcu_read_lock_held());
+
+	return map->ops->map_push_elem(map, value, r3);
+}
+
+const struct bpf_func_proto bpf_map_push_elem_proto = {
+	.func		= bpf_map_push_elem,
+	.gpl_only	= false,
+	.ret_type	= RET_INTEGER,
+	.arg1_type	= ARG_CONST_MAP_PTR,
+	.arg2_type	= ARG_PTR_TO_MAP_VALUE,
+	.arg3_type	= ARG_ANYTHING,
+};
+
+static u64 bpf_map_pop_elem(u64 r1, u64 r2, u64 r3, u64 r4, u64 r5)
+{
+	struct bpf_map *map = (struct bpf_map *)(unsigned long)r1;
+	void *value = (void *)(unsigned long)r2;
+
+	WARN_ON_ONCE(!rcu_read_lock_held());
+
+	return map->ops->map_pop_elem(map, value);
+}
+
+const struct bpf_func_proto bpf_map_pop_elem_proto = {
+	.func		= bpf_map_pop_elem,
+	.gpl_only	= false,
+	.ret_type	= RET_INTEGER,
+	.arg1_type	= ARG_CONST_MAP_PTR,
+	.arg2_type	= ARG_PTR_TO_MAP_VALUE,
+};
+
+static u64 bpf_map_peek_elem(u64 r1, u64 r2, u64 r3, u64 r4, u64 r5)
+{
+	struct bpf_map *map = (struct bpf_map *)(unsigned long)r1;
+	void *value = (void *)(unsigned long)r2;
+
+	WARN_ON_ONCE(!rcu_read_lock_held());
+
+	return map->ops->map_peek_elem(map, value);
+}
+
+const struct bpf_func_proto bpf_map_peek_elem_proto = {
+	.func		= bpf_map_peek_elem,
+	.gpl_only	= false,
+	.ret_type	= RET_INTEGER,
+	.arg1_type	= ARG_CONST_MAP_PTR,
+	.arg2_type	= ARG_PTR_TO_MAP_VALUE,
+};
+
+
 
 const struct bpf_func_proto bpf_get_prandom_u32_proto = {
 	.func		= bpf_user_rnd_u32,
