@@ -148,6 +148,12 @@ jobs:
             echo "::error::BPF_UNPRIV_DEFAULT_OFF=y 会让 netd/netbpfload 的 bpf() -EPERM"; exit 1
           fi
           echo "  OK   BPF_UNPRIV_DEFAULT_OFF 未启用"
+          # HIDE_KSU_SUSFS_SYMBOLS 的钩子必须在 kernel/kallsyms.c 里真的打上，
+          # 否则开着这个配置也只是静默失效（上游 non-GKI 补丁就漏了这一步）
+          grep -q "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS" kernel/kallsyms.c \
+            && grep -q "susfs_starts_with" kernel/kallsyms.c \
+            || { echo "::error::kernel/kallsyms.c 缺少 SUSFS 符号隐藏钩子"; exit 1; }
+          echo "  OK   kallsyms 符号隐藏钩子已接"
           # ANDROID_PARANOID_NETWORK 会挡住容器内联网，必须关掉
           if grep -q '^CONFIG_ANDROID_PARANOID_NETWORK=y' out/.config; then
             echo "::error::ANDROID_PARANOID_NETWORK=y 会让容器内无法联网"; exit 1
