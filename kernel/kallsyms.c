@@ -23,6 +23,9 @@
 #include <linux/mm.h>
 #include <linux/ctype.h>
 #include <linux/slab.h>
+#ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+#include <linux/susfs_def.h>
+#endif
 #include <linux/compiler.h>
 
 #include <asm/sections.h>
@@ -532,6 +535,28 @@ static int s_show(struct seq_file *m, void *p)
 	/* Some debugging symbols have no name.  Ignore them. */
 	if (!iter->name[0])
 		return 0;
+
+#ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+	/*
+	 * SUSFS: hide our own symbols from /proc/kallsyms.
+	 *
+	 * 上游 non-GKI 4.4 补丁只提供了配置开关和 susfs_starts_with()，
+	 * 并没有把钩子接到这里 —— 只开 CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+	 * 而不打这个钩子，编译链接全过、功能却静默失效：/proc/kallsyms 里
+	 * 仍然能直接看到 ksu_ / susfs_ / kernelsu 这些符号，是最容易被
+	 * root 检测类工具抓到的一条面。
+	 *
+	 * 命中就返回 0（不输出该行），调用方按“本行没有内容”处理。
+	 */
+	if (susfs_starts_with(iter->name, "ksu_") ||
+	    susfs_starts_with(iter->name, "susfs_") ||
+	    susfs_starts_with(iter->name, "kernelsu") ||
+	    susfs_starts_with(iter->name, "KernelSU") ||
+	    susfs_starts_with(iter->name, "bpf_ksu") ||
+	    susfs_starts_with(iter->name, "ksud") ||
+	    susfs_starts_with(iter->name, "sus_su"))
+		return 0;
+#endif
 
 	if (iter->module_name[0]) {
 		char type;
