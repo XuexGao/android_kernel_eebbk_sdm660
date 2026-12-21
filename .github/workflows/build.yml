@@ -96,12 +96,17 @@ jobs:
               arch/arm64/configs/vendor/eebbk/vanilla.config
           fi
 
+          # 容器 / 虚拟化支持两个变体都要（与 root 方案无关）
+          sh scripts/kconfig/merge_config.sh -m -O out out/.config \
+            arch/arm64/configs/vendor/eebbk/containers.config
+
           make O=out ARCH=arm64 olddefconfig
 
           echo "--- 关键配置 ---"
           for sym in MACH_EEBBK_H7000 MACH_EEBBK_SDM660 QPNP_FG_GEN3 QPNP_SMB2 \
                      BUILD_ARM64_APPENDED_DTB_IMAGE IMG_GZ_DTB \
-                     BUILD_ARM64_APPENDED_KERNEL_IMAGE_NAME KSU KSU_SUSFS SUSFS; do
+                     BUILD_ARM64_APPENDED_KERNEL_IMAGE_NAME KSU KSU_SUSFS SUSFS \
+                     VIRTUALIZATION KVM KVM_ARM_HOST MEMCG VETH USER_NS PID_NS; do
             grep -E "^CONFIG_${sym}=" out/.config || echo "  (未设置) ${sym}"
           done
 
@@ -109,6 +114,27 @@ jobs:
         run: |
           set -euo pipefail
           # Kconfig 会静默丢弃依赖不满足的选项，所以必须回读 .config 断言。
+          #
+          # 与变体无关：容器 / 虚拟化（Droidspaces / LXC / Docker / KVM）必须全部打开。
+          # 写进来不代表生效，所以逐个回读 .config 断言。
+          for sym in SYSVIPC POSIX_MQUEUE NAMESPACES UTS_NS IPC_NS PID_NS NET_NS USER_NS \
+                     SECCOMP SECCOMP_FILTER \
+                     CGROUPS CGROUP_DEVICE CGROUP_SCHED FAIR_GROUP_SCHED CGROUP_FREEZER \
+                     CGROUP_NET_PRIO CGROUP_NET_CLASSID CGROUP_PERF CGROUP_CPUACCT CPUSETS \
+                     MEMCG MEMCG_SWAP MEMCG_SWAP_ENABLED CFS_BANDWIDTH CGROUP_PIDS \
+                     DEVTMPFS DEVTMPFS_MOUNT OVERLAY_FS TMPFS_POSIX_ACL TMPFS_XATTR \
+                     VETH BRIDGE MACVLAN NETFILTER_ADVANCED NETFILTER_XT_MATCH_ADDRTYPE \
+                     VIRTUALIZATION KVM KVM_ARM_HOST; do
+            v="$(grep -E "^CONFIG_${sym}=" out/.config | head -1 || true)"
+            [ "$v" = "CONFIG_${sym}=y" ] \
+              || { echo "::error::容器/虚拟化配置缺失 ${sym}=y（实际 '$v'）"; exit 1; }
+          done
+          echo "  OK   容器/KVM 配置全部生效"
+          # ANDROID_PARANOID_NETWORK 会挡住容器内联网，必须关掉
+          if grep -q '^CONFIG_ANDROID_PARANOID_NETWORK=y' out/.config; then
+            echo "::error::ANDROID_PARANOID_NETWORK=y 会让容器内无法联网"; exit 1
+          fi
+          echo "  OK   ANDROID_PARANOID_NETWORK 已关闭"
           if [ '${{ matrix.variant }}' = 'bakasu' ]; then
             for sym in KSU KSU_SUSFS \
                        KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
@@ -145,8 +171,8 @@ jobs:
       - name: 编译内核 Image.gz
         run: |
           set -euo pipefail
-          export KBUILD_BUILD_HOST=GitHub-Actions
-          export KBUILD_BUILD_USER="$(echo '${{ github.actor }}' | tr -cd '[:alnum:]' | cut -c1-16)"
+          export KBUILD_BUILD_HOST=localhost
+          export KBUILD_BUILD_USER=XuexGao
           # 只编 Image.gz（含 vmlinux → Image → Image.gz）。
           # 不直接用内核自带的 Image.gz-dtb 目标：本树开了
           # CONFIG_MACH_EEBBK_SDM660 后 qcom/Makefile 只保留 eebbk 子目录，

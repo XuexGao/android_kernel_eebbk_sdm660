@@ -15,6 +15,22 @@ config KSU_DEBUG
 	  help
 		Enable KernelSU debug mode.
 
+config KSU_STEALTH
+	  bool "Stealth mode: silence driver logging"
+	  depends on KSU
+	  default n
+	  help
+		Keep the driver quiet in dmesg.
+
+		The driver has roughly 600 pr_info/pr_err calls and its pr_fmt
+		prefix is hardwired to "KernelSU: ". On a stock Android userspace
+		those lines are readable without root, which makes them a prime
+		fingerprint for root detection.
+
+		With this option the prefix carries no brand name, pr_info and
+		pr_debug compile to nothing, and pr_err/pr_warn stay but unprefixed.
+		No functional path changes.
+
 config KSU_FULL_NAME_FORMAT
       string "KernelSU full name format"
       depends on KSU
