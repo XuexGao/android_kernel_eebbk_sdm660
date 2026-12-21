@@ -192,6 +192,24 @@ void bpf_map_put_with_uref(struct bpf_map *map);
 void bpf_map_put(struct bpf_map *map);
 void *bpf_map_area_alloc(size_t size);
 void bpf_map_area_free(void *area);
+/*
+ * 4.9 起加入的按 long 拷贝辅助。per-cpu map 的 value 区大小通常是 8/16
+ * 字节，这个循环让编译器直接内联成几条 mov，避免调用 memcpy。
+ */
+static inline void bpf_long_memcpy(void *dst, const void *src, u32 size)
+{
+	const long *lsrc = src;
+	long *ldst = dst;
+
+	size /= sizeof(long);
+	while (size--)
+		*ldst++ = *lsrc++;
+}
+
+/* per-cpu map 的 syscall 读写路径（PERCPU_HASH / PERCPU_ARRAY / LRU_PERCPU_HASH） */
+int bpf_percpu_hash_copy(struct bpf_map *map, void *key, void *value);
+int bpf_percpu_hash_update(struct bpf_map *map, void *key, void *value,
+			   u64 flags);
 int bpf_map_precharge_memlock(u32 pages);
 
 extern int sysctl_unprivileged_bpf_disabled;
