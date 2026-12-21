@@ -26,11 +26,6 @@
 #include <linux/task_work.h>
 #include "pnode.h"
 #include "internal.h"
-#ifdef CONFIG_KSU_SUSFS
-#include <linux/susfs_def.h>
-/* KSU 域判定由 KernelSU 侧提供（selinux/selinux.c） */
-extern bool susfs_is_current_ksu_domain(void);
-#endif
 
 /* Maximum number of mounts in a mount namespace */
 unsigned int sysctl_mount_max __read_mostly = 100000;
@@ -109,26 +104,6 @@ static int mnt_alloc_id(struct mount *mnt)
 {
 	int res;
 
-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	/* SUSFS: KSU 进程（su 域）发起的挂载使用 >= DEFAULT_KSU_MNT_ID 的
-	 * 假 id 号段，普通挂载仍用内核原有的小整数段。
-	 * 这是挂载隐藏的「赋值」半边 —— 只有配上赋值，
-	 * susfs_should_hide_mnt() 里的 mnt_id >= DEFAULT_KSU_MNT_ID
-	 * 判断才有意义。
-	 */
-	if (susfs_is_current_ksu_domain()) {
-retry_ksu:
-		ida_pre_get(&mnt_id_ida, GFP_KERNEL);
-		spin_lock(&mnt_id_lock);
-		res = ida_get_new_above(&mnt_id_ida, DEFAULT_KSU_MNT_ID,
-					&mnt->mnt_id);
-		spin_unlock(&mnt_id_lock);
-		if (res == -EAGAIN)
-			goto retry_ksu;
-		return res;
-	}
-#endif
-
 retry:
 	ida_pre_get(&mnt_id_ida, GFP_KERNEL);
 	spin_lock(&mnt_id_lock);
@@ -147,17 +122,8 @@ static void mnt_free_id(struct mount *mnt)
 	int id = mnt->mnt_id;
 	spin_lock(&mnt_id_lock);
 	ida_remove(&mnt_id_ida, id);
-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	/* 假 id（>= DEFAULT_KSU_MNT_ID）属于 KSU 专用号段，回收时不能
-	 * 把它回填到 mnt_id_start —— 那会把普通挂载的下一个 id 抬到 20 亿，
-	 * 之后所有普通挂载都会被误判成 sus 挂载而被隐藏。
-	 */
-	if (id < DEFAULT_KSU_MNT_ID && mnt_id_start > id)
-		mnt_id_start = id;
-#else
 	if (mnt_id_start > id)
 		mnt_id_start = id;
-#endif
 	spin_unlock(&mnt_id_lock);
 }
 
@@ -3520,63 +3486,3 @@ const struct proc_ns_operations mntns_operations = {
 	.put		= mntns_put,
 	.install	= mntns_install,
 };
-
-#ifdef CONFIG_KSU_SUSFS
-/* SUSFS: 从（可能是 sus 的）挂载点回溯到最近的非 sus 挂载点，取它的 mnt_id。
- * sus 挂载点的 mnt_id 被内核侧改成 >= DEFAULT_KSU_MNT_ID 的假值，
- * 这里沿 mnt_parent 往上走，直到遇到真实 id。
- */
-int susfs_get_non_sus_mnt_id_from_mnt(struct mount *orig_mnt)
-{
-	struct mount *mnt = orig_mnt;
-	int mnt_id;
-
-	if (mnt->mnt_id < DEFAULT_KSU_MNT_ID)
-		return mnt->mnt_id;
-
-	lock_mount_hash();
-	for (; mnt && mnt->mnt_parent && mnt != mnt->mnt_parent &&
-	       mnt->mnt_id >= DEFAULT_KSU_MNT_ID; mnt = mnt->mnt_parent)
-		;
-	mnt_id = mnt->mnt_id;
-	unlock_mount_hash();
-	return mnt_id;
-}
-
-/* SUSFS: 同上，但返回 vfsmount 指针，并对 mnt 与 mnt_root 各取一次引用，
- * 调用方负责 dput/mntput。
- */
-struct vfsmount *susfs_get_non_sus_vfsmnt_from_vfsmnt(struct vfsmount *vfsmnt)
-{
-	struct mount *mnt = real_mount(vfsmnt);
-
-	if (mnt->mnt_id < DEFAULT_KSU_MNT_ID) {
-		mntget(&mnt->mnt);
-		dget(mnt->mnt.mnt_root);
-		return &mnt->mnt;
-	}
-
-	lock_mount_hash();
-	for (; mnt && mnt->mnt_parent && mnt != mnt->mnt_parent &&
-	       mnt->mnt_id >= DEFAULT_KSU_MNT_ID; mnt = mnt->mnt_parent)
-		;
-	mntget(&mnt->mnt);
-	if (!mnt->mnt.mnt_root || IS_ERR(mnt->mnt.mnt_root)) {
-		mntput(&mnt->mnt);
-		unlock_mount_hash();
-		/* 失败时也要按约定返回「已持有引用」的 vfsmount。
-		 * 参考实现这里直接 return vfsmnt 而不取引用，但调用方
-		 * （vfs_statfs）会对返回值无条件 dput+mntput，于是把
-		 * 调用者自己那份引用释放掉 —— 挂载点引用计数被多减，
-		 * 反复 statfs 后 mnt 会被提前释放，表现为开机阶段卡死或
-		 * 崩溃。这里补上引用，保持「返回即持有」的契约。
-		 */
-		mntget(vfsmnt);
-		dget(vfsmnt->mnt_root);
-		return vfsmnt;
-	}
-	dget(mnt->mnt.mnt_root);
-	unlock_mount_hash();
-	return &mnt->mnt;
-}
-#endif /* CONFIG_KSU_SUSFS */
