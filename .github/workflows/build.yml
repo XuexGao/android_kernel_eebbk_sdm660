@@ -1,4 +1,4 @@
-name: Build lineage-19.1 (vanilla / BakaSU+SUSFS)
+name: Build lineage-19.1 (vanilla / BakaSU+SUSFS) + AnyKernel3
 
 # ==============================================================================
 # 步步高 S5（H7000）—— 基于对方仓库 main（Linux 4.4.153-perf 拼接内核）
@@ -12,7 +12,8 @@ name: Build lineage-19.1 (vanilla / BakaSU+SUSFS)
 #             即 BakaSU + non-GKI SUSFS 内核。
 #
 # 工具链按对方 README：Android AArch64 GCC 4.9（aarch64-linux-android-）。
-# 只上传产物/日志，不创建 Release、不打 tag。
+# 产物：Image.gz-dtb（内核 + 拼接 DTB）和可直接刷入的 AnyKernel3 zip，
+#       只作为 Actions artifact 上传，不创建 Release、不打 tag。
 # ==============================================================================
 
 on:
@@ -99,7 +100,8 @@ jobs:
 
           echo "--- 关键配置 ---"
           for sym in MACH_EEBBK_H7000 MACH_EEBBK_SDM660 QPNP_FG_GEN3 QPNP_SMB2 \
-                     BUILD_ARM64_APPENDED_DTB_IMAGE KSU KSU_SUSFS SUSFS; do
+                     BUILD_ARM64_APPENDED_DTB_IMAGE IMG_GZ_DTB \
+                     BUILD_ARM64_APPENDED_KERNEL_IMAGE_NAME KSU KSU_SUSFS SUSFS; do
             grep -E "^CONFIG_${sym}=" out/.config || echo "  (未设置) ${sym}"
           done
 
@@ -133,17 +135,54 @@ jobs:
           # 与变体无关的公共断言
           grep -q '^CONFIG_MACH_EEBBK_H7000=y' out/.config \
             || { echo "::error::MACH_EEBBK_H7000 未启用"; exit 1; }
+          # 必须产出带 DTB 拼接的 Image.gz-dtb，AK3 刷的就是它
+          grep -q '^CONFIG_BUILD_ARM64_APPENDED_DTB_IMAGE=y' out/.config \
+            || { echo "::error::未启用 BUILD_ARM64_APPENDED_DTB_IMAGE，不会有 Image.gz-dtb"; exit 1; }
+          grep -q '^CONFIG_IMG_GZ_DTB=y' out/.config \
+            || { echo "::error::未启用 IMG_GZ_DTB"; exit 1; }
+          echo "  OK   Image.gz-dtb 已配置"
 
-      - name: 编译内核 Image.gz
+      - name: 编译内核 Image.gz-dtb
         run: |
           set -euo pipefail
           export KBUILD_BUILD_HOST=GitHub-Actions
           export KBUILD_BUILD_USER="$(echo '${{ github.actor }}' | tr -cd '[:alnum:]' | cut -c1-16)"
+          # Image.gz-dtb 目标会先编 vmlinux → Image → Image.gz，
+          # 再依赖 dtbs 编出 sda660-mtp-H7000.dtb，最后把两者 cat 到一起。
           make -j"$(nproc)" O=out ARCH=arm64 \
-            Image.gz 2>&1 | tee build.log
-          test -f out/arch/arm64/boot/Image.gz \
-            || { echo "::error::未产出 Image.gz"; exit 1; }
+            Image.gz-dtb 2>&1 | tee build.log
+          test -f out/arch/arm64/boot/Image.gz-dtb \
+            || { echo "::error::未产出 Image.gz-dtb"; exit 1; }
           ls -lh out/arch/arm64/boot/
+          ls -lh out/arch/arm64/boot/dts/qcom/eebbk/ 2>/dev/null || true
+
+      - name: 校验 Image.gz-dtb 内嵌 DTB
+        run: |
+          set -euo pipefail
+          IMG=out/arch/arm64/boot/Image.gz-dtb
+          [ -s "$IMG" ] || { echo "::error::Image.gz-dtb 不存在或为空"; exit 1; }
+          python3 - "$IMG" <<'PYEOF'
+          import struct, sys, re
+          path = sys.argv[1]
+          data = open(path, 'rb').read()
+          # gzip 头 1f 8b
+          if data[:2] != b'\x1f\x8b':
+              sys.exit('Image.gz-dtb 不是以 gzip 流开头')
+          # 在文件中搜索 FDT magic d00dfeed（大端）
+          magic = bytes.fromhex('d00dfeed')
+          idxs = [m.start() for m in re.finditer(re.escape(magic), data)]
+          if not idxs:
+              sys.exit('Image.gz-dtb 里找不到 DTB（FDT magic）')
+          ok = False
+          for idx in idxs:
+              if idx + 8 <= len(data):
+                  total = struct.unpack('>I', data[idx+4:idx+8])[0]
+                  if idx + total == len(data):
+                      print(f'  OK   末尾内嵌 DTB: offset={idx} totalsize={total} file={len(data)}')
+                      ok = True
+          if not ok:
+              sys.exit('找到 FDT magic 但没有任何一个正好结束在文件末尾')
+          PYEOF
 
       - name: 校验 BakaSU 内建符号
         if: matrix.variant == 'bakasu'
@@ -165,13 +204,50 @@ jobs:
           mkdir -p artifacts
           cp out/.config "artifacts/config-${{ matrix.variant }}" 2>/dev/null || true
           cp build.log "artifacts/build-${{ matrix.variant }}.log" 2>/dev/null || true
-          if [ -f out/arch/arm64/boot/Image.gz ]; then
-            cp out/arch/arm64/boot/Image.gz \
-               "artifacts/Image.gz-${{ matrix.variant }}"
-          fi
+          for f in Image.gz-dtb Image.gz; do
+            if [ -f "out/arch/arm64/boot/$f" ]; then
+              cp "out/arch/arm64/boot/$f" "artifacts/$f-${{ matrix.variant }}"
+            fi
+          done
           find out/arch/arm64/boot -maxdepth 1 -type f -name '*.dtb' \
             -exec cp -v {} artifacts/ \; 2>/dev/null || true
           ls -lh artifacts/ || true
+
+      - name: 打包 AnyKernel3
+        run: |
+          set -euo pipefail
+          IMG=out/arch/arm64/boot/Image.gz-dtb
+          [ -s "$IMG" ] || { echo "::error::没有 Image.gz-dtb 可打包"; exit 1; }
+          # 只取上游的安装器文件（META-INF/tools），anykernel.sh 用仓库里
+          # 自己维护的那份覆盖掉 —— 上游那份是 tuna 的设备专用脚本，直接改
+          # 它靠 sed 太脆，而且上游随时会变。
+          git clone --depth 1 https://github.com/osm0sis/AnyKernel3.git anykernel
+          rm -rf anykernel/.git
+          cp AnyKernel3/anykernel.sh anykernel/anykernel.sh
+          cp "$IMG" anykernel/Image.gz-dtb
+          # 按变体改写 kernel.string，方便刷机时一眼区分
+          if [ '${{ matrix.variant }}' = 'bakasu' ]; then
+            KS='H7000 4.4.153 (BakaSU v1.0.0 + SUSFS v2.4.0)'
+          else
+            KS='H7000 4.4.153 (vanilla)'
+          fi
+          sed -i "s|^kernel.string=.*|kernel.string=${KS}|" anykernel/anykernel.sh
+          grep -n '^kernel.string=' anykernel/anykernel.sh
+          STAMP="$(date +%Y%m%d)"
+          ZIP="../artifacts/H7000-AnyKernel3-${{ matrix.variant }}-${STAMP}.zip"
+          (
+            cd anykernel
+            zip -r9 "$ZIP" . -x '*.git*'
+          )
+          ls -lh artifacts/*.zip
+          unzip -l artifacts/H7000-AnyKernel3-${{ matrix.variant }}-*.zip | head -25
+          # 自检 zip 里该有的都在
+          ZIPFILE="$(ls artifacts/H7000-AnyKernel3-${{ matrix.variant }}-*.zip)"
+          for member in anykernel.sh Image.gz-dtb META-INF/com/google/android/update-binary tools/ak3-core.sh tools/magiskboot; do
+            unzip -l "$ZIPFILE" | grep -q " ${member}$" \
+              || { echo "::error::AK3 zip 缺少 ${member}"; exit 1; }
+          done
+          echo "  OK   AK3 zip 结构完整"
 
       - name: 上传产物与日志
         if: always()
