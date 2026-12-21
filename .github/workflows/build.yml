@@ -100,6 +100,10 @@ jobs:
           sh scripts/kconfig/merge_config.sh -m -O out out/.config \
             arch/arm64/configs/vendor/eebbk/containers.config
 
+          # BPF tracing 支持（kprobe/tracepoint/perf-event 类程序），两个变体都要
+          sh scripts/kconfig/merge_config.sh -m -O out out/.config \
+            arch/arm64/configs/vendor/eebbk/bpf.config
+
           make O=out ARCH=arm64 olddefconfig
 
           echo "--- 关键配置 ---"
@@ -130,6 +134,20 @@ jobs:
               || { echo "::error::容器/虚拟化配置缺失 ${sym}=y（实际 '$v'）"; exit 1; }
           done
           echo "  OK   容器/KVM 配置全部生效"
+          # BPF tracing 链路：kprobe/tracepoint 类 BPF 程序（墓碑类模块）需要
+          for sym in BPF BPF_SYSCALL BPF_JIT BPF_JIT_ALWAYS_ON \
+                     PERF_EVENTS KPROBES KPROBE_EVENT BPF_EVENTS \
+                     NET_CLS_BPF NET_ACT_BPF NETFILTER_XT_MATCH_BPF; do
+            v="$(grep -E "^CONFIG_${sym}=" out/.config | head -1 || true)"
+            [ "$v" = "CONFIG_${sym}=y" ] \
+              || { echo "::error::BPF tracing 配置缺失 ${sym}=y（实际 '$v'）"; exit 1; }
+          done
+          echo "  OK   BPF tracing 配置全部生效"
+          # 非特权 BPF 必须可用，否则 netd/netbpfload 会 -EPERM
+          if grep -q '^CONFIG_BPF_UNPRIV_DEFAULT_OFF=y' out/.config; then
+            echo "::error::BPF_UNPRIV_DEFAULT_OFF=y 会让 netd/netbpfload 的 bpf() -EPERM"; exit 1
+          fi
+          echo "  OK   BPF_UNPRIV_DEFAULT_OFF 未启用"
           # ANDROID_PARANOID_NETWORK 会挡住容器内联网，必须关掉
           if grep -q '^CONFIG_ANDROID_PARANOID_NETWORK=y' out/.config; then
             echo "::error::ANDROID_PARANOID_NETWORK=y 会让容器内无法联网"; exit 1
