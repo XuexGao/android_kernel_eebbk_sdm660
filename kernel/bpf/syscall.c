@@ -37,6 +37,11 @@ static struct bpf_map *find_and_alloc_map(union bpf_attr *attr)
 				return map;
 			map->ops = tl->ops;
 			map->map_type = attr->map_type;
+			/* 统一带上 map_flags（4.9 字段）。各 map 实现在自己的
+			 * map_alloc 里通常已经赋值，这里兜底覆盖全部类型，
+			 * 保证 arraymap 等旧实现也能看到 map_flags。
+			 */
+			map->map_flags = attr->map_flags;
 			return map;
 		}
 	}
@@ -175,7 +180,14 @@ int bpf_map_new_fd(struct bpf_map *map)
 		   offsetof(union bpf_attr, CMD##_LAST_FIELD) - \
 		   sizeof(attr->CMD##_LAST_FIELD)) != NULL
 
-#define BPF_MAP_CREATE_LAST_FIELD max_entries
+/*
+ * 末字段是 inner_map_fd 而不是 max_entries：CHECK_ATTR 会把「末字段之后」
+ * 的字节当作必须为零的保留区。bpf_attr 的 map_create 段现在有
+ * map_flags / inner_map_fd 两个 4.9 字段，若 LAST_FIELD 还停在 max_entries，
+ * 用户态只要传了 map_flags（几乎所有 map 都会，例如 BPF_F_NO_PREALLOC）
+ * 或 inner_map_fd，就会被判成非法属性直接 -EINVAL。
+ */
+#define BPF_MAP_CREATE_LAST_FIELD inner_map_fd
 /* called via syscall */
 static int map_create(union bpf_attr *attr)
 {
@@ -323,12 +335,6 @@ static int map_lookup_elem(union bpf_attr *attr)
 
 	err = -EFAULT;
 	if (copy_to_user(uvalue, value, value_size) != 0)
-		goto free_value;
-
-	err = 0;
-
-	err = -EFAULT;
-	if (copy_to_user(uvalue, value, map->value_size) != 0)
 		goto free_value;
 
 	err = 0;

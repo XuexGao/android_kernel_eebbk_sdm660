@@ -178,13 +178,7 @@ enum bpf_func_id {
 	BPF_FUNC_unspec,
 	BPF_FUNC_map_lookup_elem, /* void *map_lookup_elem(&map, &key) */
 	BPF_FUNC_map_update_elem, /* int map_update_elem(&map, &key, &value, flags) */
-	BPF_FUNC_map_delete_elem,
-	/* queue/stack map 的 push/pop/peek（4.9 起）。值必须与上游一致，
-	 * 用户态 libbpf 按枚举值下 helper id。
-	 */
-	BPF_FUNC_map_push_elem,
-	BPF_FUNC_map_pop_elem,
-	BPF_FUNC_map_peek_elem, /* int map_delete_elem(&map, &key) */
+	BPF_FUNC_map_delete_elem, /* int map_delete_elem(&map, &key) */
 	BPF_FUNC_probe_read,      /* int bpf_probe_read(void *dst, int size, void *src) */
 	BPF_FUNC_ktime_get_ns,    /* u64 bpf_ktime_get_ns(void) */
 	BPF_FUNC_trace_printk,    /* int bpf_trace_printk(const char *fmt, int fmt_size, ...) */
@@ -313,6 +307,19 @@ enum bpf_func_id {
 	 * Return: 0 on success
 	 */
 	BPF_FUNC_perf_event_output,
+
+	/*
+	 * 4.9 起新增的 queue/stack map helper（BPF_MAP_TYPE_QUEUE / STACK）。
+	 *
+	 * 必须追加在枚举末尾：enum bpf_func_id 的整数值就是用户态 libbpf
+	 * 写进 BPF_CALL 指令 imm 字段的 helper 编号。若把它插到中间（例如
+	 * map_delete_elem 之后），后面所有 helper 的编号都会整体后移，
+	 * 开机早期 netd / bpfloader 按标准值加载 eBPF 程序时就会对错
+	 * helper，表现为内核起来了但卡在第一屏 logo。
+	 */
+	BPF_FUNC_map_push_elem,
+	BPF_FUNC_map_pop_elem,
+	BPF_FUNC_map_peek_elem,
 	__BPF_FUNC_MAX_ID,
 };
 
